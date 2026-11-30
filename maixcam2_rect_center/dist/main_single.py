@@ -10,15 +10,15 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-11-24 00:09:30
+生成时间：2026-11-30 18:07:44
     config.py                    sha1=79a5b2cd663e
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=7b8df44fb443
     vision/__init__.py           sha1=01904dd699d3
-    vision/algo.py               sha1=a4578a955777
-    vision/logic.py              sha1=3753d234da0a
+    vision/algo.py               sha1=b2c5ec2e061c
+    vision/logic.py              sha1=3970ca9c0e58
     vision/maixvision_stream.py  sha1=c30d784f26a0
-    vision/output.py             sha1=7dc04c56e5d0
+    vision/output.py             sha1=bb24d24fe125
     vision/poll.py               sha1=992056fd530e
     vision/zdt.py                sha1=e50382172f2d
 """
@@ -26,7 +26,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': '79a5b2cd663e7084f2b656d1b433138d32db7920', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': '7dc04c56e5d04fcc50fd21ec0357aad222fa2023', 'vision/logic.py': '3753d234da0a8ab429ac87ca91bcaa610bea4133', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': '79a5b2cd663e7084f2b656d1b433138d32db7920', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'b2c5ec2e061c65abd6a92f4a74ab05cc9ba5d2fc', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': 'bb24d24fe125f9ecebcf61fbb69647c080a606dc', 'vision/logic.py': '3970ca9c0e58f92d11c9088f4b5b7d60bfd38f12', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -496,7 +496,7 @@ import numpy as np
 __all__ = [
     "line_cross", "quad_diagonal_center", "poly_area", "edge_lengths", "order_quad",
     "project_points", "rect_quad", "valid_quad",
-    "sample_points", "profile_samples", "refine_sample_points",
+    "sample_points", "profile_samples", "refine_sample_points", "refine_quad",
     "deviation",
 ]
 
@@ -530,14 +530,28 @@ def quad_diagonal_center(quad):
 
 
 def poly_area(quad):
-    """有向面积（图像坐标 y 向下时，顺时针为负）。用于判四边形绕向。"""
-    return float(cv2.contourArea(np.asarray(quad, np.float32).reshape(-1, 1, 2), oriented=True))
+    """有向面积（图像坐标 y 向下时，顺时针为负）。用于判四边形绕向。
+
+    与 `cv2.contourArea(..., oriented=True)` 同式（鞋带公式），纯 Python 少一次调用。
+    """
+    pts = [(float(p[0]), float(p[1])) for p in quad]
+    total = 0.0
+    for i in range(len(pts)):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % len(pts)]
+        total += x1 * y2 - x2 * y1
+    return total * 0.5
 
 
 def edge_lengths(quad):
-    """四条边的长度，按顶点循环顺序返回。"""
-    q = np.asarray(quad, np.float32).reshape(4, 2)
-    return np.linalg.norm(np.roll(q, -1, axis=0) - q, axis=1)
+    """四条边的长度，按顶点循环顺序返回（list，纯 Python）。"""
+    pts = [(float(p[0]), float(p[1])) for p in quad]
+    out = []
+    for i in range(len(pts)):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % len(pts)]
+        out.append(math.hypot(x2 - x1, y2 - y1))
+    return out
 
 
 def order_quad(points):
@@ -570,24 +584,37 @@ def valid_quad(quad, shape, min_side, min_area, allow_border=False, min_sine=0.1
     """四边形合法性门：不出画、凸、最短边够长、相邻边不共线、面积够大。
 
     min_sine 是相邻边夹角的正弦下限（0.16 ≈ 9°），挡"几乎退化成一条线"的提案。
-    阈值由调用方传入，本层不读 config。
+    阈值由调用方传入，本层不读 config。四点的算术一律纯 Python：
+    板上一次 numpy 调用的固定开销比这十几次乘加还贵。
     """
-    q = np.asarray(quad, np.float32).reshape(4, 2)
+    pts = [(float(p[0]), float(p[1])) for p in quad]
+    if len(pts) != 4:
+        return False
     h, w = shape[0], shape[1]
     margin = 1 if allow_border else 2
-    if (q[:, 0].min() < margin or q[:, 1].min() < margin or
-            q[:, 0].max() >= w - margin or q[:, 1].max() >= h - margin):
+    for x, y in pts:
+        if x < margin or y < margin or x >= w - margin or y >= h - margin:
+            return False
+    edges = []
+    for i in range(4):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % 4]
+        edges.append((x2 - x1, y2 - y1))
+    lengths = [math.hypot(e[0], e[1]) for e in edges]
+    if min(lengths) < float(min_side):
         return False
-    if not cv2.isContourConvex(q.reshape(-1, 1, 2)):
-        return False
-    e = np.roll(q, -1, axis=0) - q
-    lengths = np.linalg.norm(e, axis=1)
-    if lengths.min() < float(min_side):
-        return False
-    cross = np.abs(e[:, 0] * np.roll(e[:, 1], -1) - e[:, 1] * np.roll(e[:, 0], -1))
-    if np.min(cross / (lengths * np.roll(lengths, -1) + 1e-6)) < float(min_sine):
-        return False
-    return abs(poly_area(q)) >= float(min_area)
+    turn = 0
+    for i in range(4):
+        ax, ay = edges[i]
+        bx, by = edges[(i + 1) % 4]
+        cross = ax * by - ay * bx
+        if turn == 0:
+            turn = 1 if cross > 0 else -1
+        elif (cross > 0) != (turn > 0):
+            return False                      # 反号 → 非凸
+        if abs(cross) / (lengths[i] * lengths[(i + 1) % 4] + 1e-6) < float(min_sine):
+            return False
+    return abs(poly_area(pts)) >= float(min_area)
 
 
 # ================================================================== 采样
@@ -630,21 +657,141 @@ def profile_samples(kind, width, height, tape, t, paper_inset=4.0):
     return out
 
 
-def refine_sample_points(quad, t, radius):
+def refine_sample_points(quad, t, t_inv, radius, offsets):
     """构造沿边法线的窄带采样点，返回 (points, base, normals, offsets)。
 
     points 形如 (4边, len(t), 2*radius+1, 2)：每条边每个采样位置取一排灰度，
     梯度极值即亚像素边位置；base/normals 供调用方把位移还原成图像坐标。
+
+    只有"把 4 个点铺成采样网格"这一步用 numpy；法线/底点就 4 个点，纯 Python 算完再
+    一次性转数组 —— 板上省下的是**调用次数**，不是像素数。
     """
     q = np.asarray(quad, np.float32).reshape(4, 2)
+    ql = q.tolist()
+    cx = (ql[0][0] + ql[1][0] + ql[2][0] + ql[3][0]) * 0.25
+    cy = (ql[0][1] + ql[1][1] + ql[2][1] + ql[3][1]) * 0.25
+    normals = []
+    for i in range(4):
+        x1, y1 = ql[i]
+        x2, y2 = ql[(i + 1) % 4]
+        nx = cx - (x1 + x2) * 0.5
+        ny = cy - (y1 + y2) * 0.5
+        length = math.hypot(nx, ny)
+        if length < 1e-6:
+            return None, None, None, None
+        normals.append((nx / length, ny / length))
+    nrm = np.asarray(normals, np.float32)
     nxt = np.roll(q, -1, axis=0)
-    center = q.mean(axis=0)
-    normals = center[None, :] - (q + nxt) * 0.5
-    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
-    base = q[:, None, :] * (1 - t[None, :, None]) + nxt[:, None, :] * t[None, :, None]
-    offsets = np.arange(-radius, radius + 1, dtype=np.float32)
-    points = base[:, :, None, :] + normals[:, None, None, :] * offsets[None, None, :, None]
-    return points, base, normals, offsets
+    base = q[:, None, :] * t_inv[None, :, None]
+    base += nxt[:, None, :] * t[None, :, None]
+    points = base[:, :, None, :] + nrm[:, None, None, :] * offsets[None, None, :, None]
+    return points, base, nrm, offsets
+
+
+# ------------------------------------------------------------------ 四边精修
+def _median(values):
+    """纯 Python 中位数（≤24 个数；板上 numpy 调用比排序本身贵得多）。"""
+    s = sorted(values)
+    n = len(s)
+    if not n:
+        return 0.0
+    mid = n // 2
+    return s[mid] if n % 2 else 0.5 * (s[mid - 1] + s[mid])
+
+
+def refine_quad(gray, quad, t, t_inv, radius, kind, min_contrast, max_residual,
+                weak_coverage=0.25, offsets=None):
+    """当前帧窄带梯度采样 → 每边鲁棒拟线 → 相邻求交，返回亚像素四角或 None。
+
+    与"逐边调 numpy"的写法相比，这里只有采样/梯度用整批数组运算，
+    中位数、去离群、最小二乘拟线、求交全部在 `tolist()` 之后用纯 Python 完成 ——
+    板上一次 numpy 调用的固定开销，比几十个数排序贵一个数量级。
+
+    判据与原实现一致：每边有效点 >= max(5, 采样数×weak_coverage)、
+    拟线中位残差 <= max_residual、角点相对入参位移 <= 2.8×radius。
+    """
+    q = np.asarray(quad, np.float32).reshape(4, 2)
+    # 边长门：四点距离用纯 Python，避免为 4 个数付 numpy 的钱。
+    ql = q.tolist()
+    for i in range(4):
+        x1, y1 = ql[i]
+        x2, y2 = ql[(i + 1) % 4]
+        if math.hypot(x2 - x1, y2 - y1) < 10.0:
+            return None
+    if offsets is None:
+        offsets = np.arange(-radius, radius + 1, dtype=np.float32)
+    points, base, normals, offsets = refine_sample_points(q, t, t_inv, radius, offsets)
+    if points is None:
+        return None
+    h, w = gray.shape
+    values = sample_points(gray, points)
+    gradient = values[:, :, 2:] - values[:, :, :-2]
+    # 内框：向内是亮纸面（梯度为正）；外框：向内先跨过暗带（梯度为负）。
+    if kind == "outer":
+        gradient = -gradient
+    score = gradient - (np.abs(offsets[1:-1]) * 0.35)
+    idx = score.argmax(axis=2)
+    strength = np.take_along_axis(gradient, idx[..., None], axis=2)[..., 0]
+    shift = offsets[idx + 1]
+    # 采样点是否落在画内：以底点 ±(radius+1) 保守判定（纯 Python，省 8 次数组比较）。
+    # 越靠近画边的采样因此略严格 —— 与"整框必须完整可见"的口径一致。
+    margin = float(radius) + 1.0
+    base_l, normals_l = base.tolist(), normals.tolist()
+    valid_l = [[(1.0 + margin <= bx < w - 1.0 - margin and
+                 1.0 + margin <= by < h - 1.0 - margin)
+                for bx, by in edge] for edge in base_l]
+    shift_l, strength_l = shift.tolist(), strength.tolist()
+
+    min_points = max(5, int(len(t) * weak_coverage))
+    lines = []
+    for i in range(4):
+        sh, st, ok = shift_l[i], strength_l[i], valid_l[i]
+        base_edge = base_l[i]
+        nx, ny = normals_l[i]
+        picked = [sh[j] for j in range(len(sh)) if ok[j] and st[j] >= min_contrast * 0.65]
+        if len(picked) < min_points:
+            return None
+        median = _median(picked)
+        deviations = [abs(v - median) for v in picked]
+        spread = _median(deviations)
+        limit = max(2.5, spread * 3.0)
+        pts = []
+        for j in range(len(sh)):
+            if ok[j] and st[j] >= min_contrast * 0.65 and abs(sh[j] - median) <= limit:
+                pts.append((base_edge[j][0] + sh[j] * nx, base_edge[j][1] + sh[j] * ny))
+        if len(pts) < 5:
+            return None
+        # 总体最小二乘（主方向）拟合直线 —— 与 cv2.fitLine(DIST_L2) 同解，
+        # 离群点已由上面的中位数门剔除，不再需要 Huber 权重。
+        n = float(len(pts))
+        mx = sum(p[0] for p in pts) / n
+        my = sum(p[1] for p in pts) / n
+        sxx = syy = sxy = 0.0
+        for px, py in pts:
+            dx, dy = px - mx, py - my
+            sxx += dx * dx
+            syy += dy * dy
+            sxy += dx * dy
+        theta = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
+        vx, vy = math.cos(theta), math.sin(theta)
+        residual = _median([abs((px - mx) * vy - (py - my) * vx) for px, py in pts])
+        if residual > max_residual:
+            return None
+        lines.append((-vy, vx, vy * mx - vx * my))
+
+    refined = []
+    for i in range(4):
+        a1, b1, c1 = lines[i - 1]
+        a2, b2, c2 = lines[i]
+        det = a1 * b2 - b1 * a2
+        if abs(det) < 1e-8:
+            return None
+        refined.append(((b1 * c2 - c1 * b2) / det, (c1 * a2 - a1 * c2) / det))
+    limit = radius * 2.8
+    for i in range(4):
+        if math.hypot(refined[i][0] - ql[i][0], refined[i][1] - ql[i][1]) > limit:
+            return None
+    return np.asarray(refined, np.float32)
 
 
 # ================================================================== 偏差
@@ -1681,14 +1828,17 @@ class TouchButtons:
 
 
 class Preview:
-    """标注画面 →（letterbox）画布 → `display.show()`，show 跑在独立线程。
+    """标注画面 →（letterbox）画布 → `display.show()`，**绘制与上屏都在独立线程**。
 
     ★ 线程模型（时间轴 C）
-        主循环（生产者）  `render(view, ...)` —— letterbox 后把画布塞进"待上屏槽"就返回；
-        显示线程（消费者） `_show_loop()`     —— 取最新画布 → `show()` → 画布还回池子。
-        画布池固定 2 张：显示线程占 1 张、主线程画 1 张；两张都被占用时 `due()` 直接返回 False
-        （丢帧，不排队、不等待）。因此 **show() 再慢也只表现为预览掉帧**，绝不拖慢主循环、
-        识别线程与云台闭环。`SHOW_ASYNC=False` 时退回主循环内同步 `show()`。
+        主循环（生产者）  `submit_frame(...)` —— 只把"该画什么"塞进待画槽就返回；
+        显示线程（消费者） `_show_loop()`    —— 取最新作业 → 标注/letterbox → `show()` → 画布回池。
+        画布池固定 2 张：显示线程占 1 张、主循环占 1 张；两张都被占用时 `due()` 直接返回 False
+        （丢帧，不排队、不等待）。因此 **画得慢、show 慢都只表现为预览掉帧**，绝不拖慢采集、
+        识别线程与云台闭环。`SHOW_ASYNC=False` 时退回主循环内同步绘制 + show。
+
+    为什么标注也搬进显示线程：`draw_result` + 激光面板在板上约 20~30ms，原先算在采集线程里，
+    把 40fps 的相机循环压到 30fps 出头，等于让**每一帧都变老 8~10ms**；而这些像素只给人看。
 
     尺寸口径（`render()` 里同时出现，最易混淆）：
         · display.width/height  —— 物理屏幕尺寸
@@ -1718,6 +1868,10 @@ class Preview:
         self._canvas = None                     # 同步模式的单张画布
         self._show_times = []                   # 本日志窗口内的 show() 耗时样本（ms）
         self._show_max = 0.0
+        # 标注绘制（draw_result + 面板 + 状态条）的耗时样本：**在显示线程里测**，
+        # 因为绘制已经搬离采集线程；这里的数据只用于确认"掉帧不是因为画得慢"。
+        self._draw_times = []
+        self._draw_max = 0.0
         self._slow_warned = False               # "显示侧慢"告警只打一次，避免每 2s 刷屏
         # ---- 显示线程状态 ----
         self.async_show = bool(getattr(cfg, "SHOW_ASYNC", True))
@@ -1777,16 +1931,26 @@ class Preview:
 
     # ------------------------------------------------------------------ 渲染
     def due(self, now):
-        """是否到了显示节拍**且**有画布可用；显示线程忙时返回 False（丢帧，绝不等待）。"""
-        if not self.enabled or float(now) < self._t_show:
+        """到显示节拍且有空画布就返回 True；**节拍在这里推进**，调用方随后必须投递。"""
+        now = float(now)
+        if not self.enabled or now < self._t_show:
             return False
-        if not self.async_show:
-            return True
-        with self._cond:
-            if self._free or self._pool < 2:
-                return True
-        self.dropped += 1        # 节拍到了但两张画布都占用中 → 本帧不画（丢帧而非排队）
-        return False
+        if self.async_show:
+            with self._cond:
+                free = bool(self._free) or self._pool < 2
+            if not free:
+                self.dropped += 1        # 两张画布都占用中 → 本帧不画（丢帧而非排队）
+                return False
+        self._advance_clock(now)
+        return True
+
+    def _advance_clock(self, now):
+        """固定时间轴推进：节拍由"上次预期时刻 + 周期"决定，不随某次 show 变慢而后拖。"""
+        if self._t_show < 0:
+            self._t_show = now + self._period
+        else:
+            skipped = max(1, int((now - self._t_show) / self._period) + 1)
+            self._t_show += skipped * self._period
 
     def _take_canvas(self):
         """取一张画布：同步模式复用固定那张；异步模式从池里取，池空则新分配（上限由 due 保证）。"""
@@ -1803,23 +1967,31 @@ class Preview:
             self._pool += 1
         return np.empty((need[0], need[1], 3), np.uint8)
 
-    def render(self, view, now, status=""):
-        """把标注后的 `view`（任意尺寸）letterbox 到画布、叠状态条，然后交给显示线程。"""
+    def submit_frame(self, gray, result, laser, age, fps, status, now):
+        """采集线程只投递"该画什么"，标注/缩放/上屏全在显示线程完成。
+
+        `gray` 必须是调用方独占的缓冲：跨线程借用相机缓冲会被下一次 read 覆写。
+        """
         if not self.enabled:
             return
-        now = float(now)
-        # ★ 固定时间轴限频：节拍由"上一次预期时刻 + 周期"推进，而不是"show 完成后再等一周期"。
-        #   好处：即使某次 show() 慢，也不会让后续节拍越拖越后；已经错过的节拍一次性跳过。
-        if self._t_show < 0:
-            self._t_show = now + self._period
-        else:
-            skipped = max(1, int((now - self._t_show) / self._period) + 1)
-            self._t_show += skipped * self._period
         canvas = self._take_canvas()
         if canvas is None:
             self.dropped += 1
             return
-        # ---- letterbox：等比缩放 + 居中，两侧留黑边，绝不拉伸（保持几何不变形）----
+        self._publish((canvas, ('frame', gray, result, laser, age, fps, status, float(now))))
+
+    def render(self, view, now, status=""):
+        """兼容入口：`view` 已是画好的图像，只做 letterbox + 上屏。"""
+        if not self.enabled:
+            return
+        canvas = self._take_canvas()
+        if canvas is None:
+            self.dropped += 1
+            return
+        self._publish((canvas, ('view', view, status, float(now))))
+
+    def _blit(self, view, canvas, status, now):
+        """等比缩放 + 居中（不拉伸），叠状态条与触摸按钮。"""
         vh, vw = view.shape[:2]
         rw, rh = self.render_width, self.render_height
         scale = min(rw / float(vw), rh / float(vh))         # 取两轴较小比例 → 完整装入
@@ -1836,24 +2008,47 @@ class Preview:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
         if self.buttons is not None:
             self.buttons.draw(canvas, now)
-        if self.async_show:
-            self._publish(canvas)                            # 投递即返回：show 交给显示线程
-        else:
-            self._do_show(canvas)
 
-    def _publish(self, canvas):
-        """把画布放进"待上屏槽"（只留最新一张）并唤醒显示线程；主循环不等它。"""
+    def _paint(self, canvas, job):
+        """显示线程内的真正绘制（采集线程不再为它付时间）。"""
+        t0 = self._clock.perf_counter()
+        if job[0] == 'frame':
+            _tag, gray, result, laser, age, fps, status, now = job
+            view = draw_result(gray, result, self.render_width,
+                               top_offset=PANEL_H if laser else 0)
+            if laser is not None:
+                draw_laser_overlay(view, laser, result,
+                                   min(1., self.render_width / float(gray.shape[1])),
+                                   use_raw=bool(getattr(self.cfg, "AIM_USE_RAW", False)))
+            # Keep the performance line above Preview's bottom status line.
+            cv2.putText(view, 'disp %.1f low1 %.1f det %.1f age %.0fms' %
+                        (self.fps, self.low1, fps, age * 1000),
+                        (8, view.shape[0]-30), cv2.FONT_HERSHEY_SIMPLEX, .40, (0, 255, 255), 1)
+        else:
+            _tag, view, status, now = job
+        self._blit(view, canvas, status, now)
+        ms = (self._clock.perf_counter() - t0) * 1000.0
+        self._draw_times.append(ms)
+        if ms > self._draw_max:
+            self._draw_max = ms
+
+    def _publish(self, job):
+        """投递一帧"待绘制+上屏"作业；异步模式只留最新一张，主循环不等它。"""
+        if not self.async_show:
+            self._paint(job[0], job[1])
+            self._do_show(job[0])
+            return
         with self._cond:
             if self._stop:
                 return
             if self._pending is not None:
-                self._free.append(self._pending)             # 上一张还没上屏 → 退回池（丢帧）
+                self._free.append(self._pending[0])          # 上一张还没上屏 → 退回池（丢帧）
                 self.dropped += 1
-            self._pending = canvas
+            self._pending = job
             self._cond.notify()
 
     def _show_loop(self):
-        """显示线程主体：取最新画布 → show() → 画布还池。**慢也只慢自己**。"""
+        """显示线程主体：取最新作业 → 绘制 → show() → 画布还池。**慢也只慢自己**。"""
         try:
             from maix import image as maix_image
         except Exception as exc:
@@ -1866,13 +2061,21 @@ class Preview:
                     self._cond.wait(timeout=0.02)            # 20ms 轮询，保证 stop 能被及时看到
                 if self._stop:
                     return
-                canvas, self._pending = self._pending, None
-            if canvas is None:
+                job, self._pending = self._pending, None
+            if job is None:
                 continue
-            if not self._do_show(canvas, maix_image):
+            try:
+                self._paint(job[0], job[1])
+            except Exception as exc:
+                # 绘制出错只丢这一帧：显示线程死了就再没人上屏，症状比报错严重得多。
+                print("[preview] paint failed: %s" % exc)
+                with self._cond:
+                    self._free.append(job[0])
+                continue
+            if not self._do_show(job[0], maix_image):
                 return                                       # show 已失败并停用显示 → 线程退出
             with self._cond:
-                self._free.append(canvas)
+                self._free.append(job[0])
 
     def _probe_show(self):
         """开机量一次 show() 耗时，判定显示链路是否健康；返回毫秒（探针失败返回 -1）。
@@ -1945,6 +2148,15 @@ class Preview:
             return 0.0, 0.0, worst, 0
         arr = np.asarray(times, dtype=np.float64)
         return float(arr.mean()), float(np.percentile(arr, 95)), worst, len(times)
+
+    def take_draw_stats(self):
+        """取走并清空标注绘制耗时（显示线程内测得）→ (avg, max, n)，单位 ms。"""
+        with self._cond:
+            times, worst = self._draw_times, self._draw_max
+            self._draw_times, self._draw_max = [], 0.0
+        if not times:
+            return 0.0, worst, 0
+        return float(sum(times) / len(times)), worst, len(times)
 
     def close(self):
         """先停显示线程（等它把当前一次 show 做完）再关 Display —— 顺序反了会并发操作显示。"""
@@ -2037,40 +2249,41 @@ def apply_commands(link, aim, commands, now, acc_track):
 def perf_line(build_id, capture_fps, display_fps, display_low1, vision_fps,
                result, read_avg, draw_avg, loop_avg,
                show_avg, show_p95, show_max, show_n,
-               age_s, shown, drop_show, drop_vision, detector_result=None):
-    """拼装 [perf] 行。三路 fps 是**不同**口径：眼睛看到的看 disp，识别吞吐看 detect_fps。"""
+               age_s, shown, drop_show, drop_vision, detector_result=None, draw_max=0.0):
+    """拼装 [perf] 行。三路 fps 是**不同**口径：眼睛看到的看 disp，识别吞吐看 detect_fps。
+
+    draw= 是**显示线程**内标注耗时的均值，不进采集线程的 loop；它只解释 disp 为什么掉帧。
+    """
     det = result if detector_result is None else detector_result
     fail_stage = det.get("fail_stage")
     fail_tag = "-" if not fail_stage else "%s/%s" % (fail_stage, det.get("fail_reason", "-"))
     split = det.get("t_ms") or {}
     split_tag = ""
     if split:
-        split_tag = " det_split=%.1f/%.1f/%.1f" % (
-            split.get("prep", 0.0), split.get("comp", 0.0), split.get("quad", 0.0))
+        split_tag = " det_split=%.1f/%.1f/%.1f/%.1f" % (
+            split.get("prep", 0.0), split.get("cand", 0.0),
+            split.get("ver", 0.0), split.get("ref", 0.0))
     return ("[perf] %s capture=%.1f disp=%.1f low1=%.1f detect_fps=%.1f "
-            "valid=%s stage=%s | read=%.1f draw=%.1f loop=%.1f ms | "
+            "valid=%s stage=%s | read=%.1f draw=%.1f max=%.0f loop=%.1f ms | "
             "show avg=%.1f p95=%.1f max=%.1fms n=%d | "
             "age=%.0fms shown=%d drop(show)=%d drop(vision)=%d" %
             (build_id, capture_fps, display_fps, display_low1, vision_fps,
              result.get("valid", False), result.get("stage"),
-             read_avg, draw_avg, loop_avg,
+             read_avg, draw_avg, draw_max, loop_avg,
              show_avg, show_p95, show_max, show_n,
              age_s * 1000, shown, drop_show, drop_vision)) + (
-            " det_valid=%s det_stage=%s det_ms=%.1f det_masks=%d det_fail=%s det_props=%d det_band=%d" %
-            (det.get("valid", False), det.get("stage"), det.get("detector_ms", 0.),
-             det.get("masks", 0), fail_tag, det.get("proposals", 0),
+            " det_valid=%s det_stage=%s det_mode=%s det_ms=%.1f det_masks=%d det_fail=%s det_props=%d det_vfy=%d det_band=%d" %
+            (det.get("valid", False), det.get("stage"), det.get("search_mode") or "-",
+             det.get("detector_ms", 0.), det.get("masks", 0), fail_tag, det.get("proposals", 0),
+             det.get("verifies", 0),
              int((det.get("band") or {}).get("contrast") or 0))) + split_tag
 
 def draw_preview(cfg, preview, gray, result, laser, age, fps, status, now):
-    view = draw_result(gray, result, preview.render_width, top_offset=PANEL_H if laser else 0)
-    if laser is not None:
-        draw_laser_overlay(view, laser, result,
-                           min(1., preview.render_width/float(gray.shape[1])),
-                           use_raw=cfg.AIM_USE_RAW)
-    # Keep the performance line above Preview's bottom status line.
-    cv2.putText(view, 'disp %.1f low1 %.1f det %.1f age %.0fms' % (preview.fps, preview.low1, fps, age*1000),
-                (8, view.shape[0]-30), cv2.FONT_HERSHEY_SIMPLEX, .40, (0, 255, 255), 1)
-    preview.render(view, now, status=status)
+    """投递给显示线程（采集线程只付一次画布搬运，不付绘制）。
+
+    `gray` 必须是调用方独占的缓冲：识别线程的 snapshot['frame'] 或主循环的拷贝。
+    """
+    preview.submit_frame(gray, result, laser, age, fps, status, now)
 '''
 
 # ===== vision.logic  (vision/logic.py) =====
@@ -2109,13 +2322,13 @@ import numpy as np
 
 from .algo import (deviation, edge_lengths, order_quad, profile_samples,
                    project_points, quad_diagonal_center, rect_quad,
-                   refine_sample_points, sample_points, valid_quad)
+                   refine_quad, sample_points, valid_quad)
 from .output import (Preview, TouchButtons, aligned_frame, apply_commands, display_result,
                     draw_preview, perf_line, stop_motion)
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.0.0-2026-11-24"
+BUILD_ID = "2.1.1-2026-11-30"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -2225,8 +2438,12 @@ class RectangleCenterDetector:
             raise ValueError("BLACK_FRAME_MM must be less than half the short side")
         self._kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         self._sample_t = np.linspace(0.12, 0.88, max(6, self.edge_samples), dtype=np.float32)
+        self._sample_t_inv = 1.0 - self._sample_t
         self._profile_cache = {}
         self._offset_cache = {}
+        # 上一帧胜出的"纸面横放/竖放"物理解释。跟踪态先试它：多数帧它一定成立，
+        # 省掉另一半的单应+采样（板上那是 8~10ms）。失败再退回两种全试。
+        self._layout = None
         self.last_stages = {}
         self.last = None
         self.reset()
@@ -2235,11 +2452,30 @@ class RectangleCenterDetector:
         """清空跟踪与平滑状态。换靶/重开一题/独立图片之间必须调用。"""
         self._track = None
         self._smooth = None
+        self._layout = None
         self._frame = 0
         self._search_count = 0
         self._threshold_count = 0
         self._proposals = 0
-        self._timing = dict(prep=0.0, comp=0.0, quad=0.0)
+        self._timing = dict(prep=0.0, cand=0.0, ver=0.0, ref=0.0)
+
+    def _offsets(self, radius):
+        """窄带偏移表按半径缓存：同一半径整场会话只生成一次。"""
+        arr = self._offset_cache.get(radius)
+        if arr is None:
+            arr = np.arange(-radius, radius + 1, dtype=np.float32)
+            self._offset_cache[radius] = arr
+        return arr
+
+    def _corner_pair(self, width, height):
+        """外框四角 + 内框四角拼成一个 (8,2) 数组（缓存）：一次映射得到两个四边形。"""
+        key = ("pair", width, height)
+        arr = self._offset_cache.get(key)
+        if arr is None:
+            arr = np.concatenate((rect_quad(width, height),
+                                  rect_quad(width, height, self.tape_mm)), axis=0)
+            self._offset_cache[key] = arr
+        return arr
 
     # ------------------------------------------------------------- 内部工具
     def _valid_quad(self, q, shape, allow_border=False):
@@ -2257,45 +2493,71 @@ class RectangleCenterDetector:
         return ((short, long), (long, short))
 
     def _profile(self, gray, q, kind, width, height):
-        """映射四边上的少量点：暗带两个采样点都须暗，框内的纸面须明显更亮。"""
-        tape = self.tape_mm
-        physical_boundary = rect_quad(width, height, tape if kind == "inner" else 0.0)
-        try:
-            phys_to_img = cv2.getPerspectiveTransform(physical_boundary, np.asarray(q, np.float32))
-        except cv2.error:
-            return None
-        if not np.all(np.isfinite(phys_to_img)):
-            return None
-        key = (kind, width, height, tape)
+        """映射四边上的少量点：暗带两个采样点都须暗，框内的纸面须明显更亮。
+
+        只有"映射 + 一次 remap 取全部点"用 numpy；覆盖率和亮度统计在 tolist() 之后
+        用纯 Python 算（96 个三元组）—— 板上那是 0.2ms 与 8ms 的差别。
+        """
+        key = (kind, width, height)
         samples_phys = self._profile_cache.get(key)
         if samples_phys is None:
+            tape = self.tape_mm
+            physical_boundary = rect_quad(width, height, tape if kind == "inner" else 0.0)
             samples_phys = profile_samples(kind, width, height, tape, self._sample_t)
             if samples_phys is None:
                 return None
+            samples_phys = (physical_boundary, samples_phys.reshape(-1, 2))
             self._profile_cache[key] = samples_phys
-        mapped = project_points(phys_to_img, samples_phys.reshape(-1, 2)).reshape(samples_phys.shape)
+        physical_boundary, flat = samples_phys
+        try:
+            phys_to_img = cv2.getPerspectiveTransform(physical_boundary, q)
+        except cv2.error:
+            return None
+        mapped = cv2.perspectiveTransform(flat[None, :, :], phys_to_img)[0]
         gh, gw = gray.shape
-        if (mapped[..., 0].min() < 0 or mapped[..., 1].min() < 0 or
-                mapped[..., 0].max() >= gw - 1 or mapped[..., 1].max() >= gh - 1):
+        if not np.all(np.isfinite(mapped)):
             return None
-        values = sample_points(gray, mapped).astype(np.float32)
-        # 暗带两点取最大值：显示器窄边框的第二点可能已经跨进亮屏，取大值即判它不达标。
-        dark = np.maximum(values[:, :, 0], values[:, :, 1])
-        bright = values[:, :, 2]
-        contrast = bright - dark
-        coverage = ((contrast >= self.min_edge_contrast) &
-                    (dark <= bright * self.max_dark_ratio)).mean(axis=1)
-        if (np.count_nonzero(coverage >= self.min_edge_coverage) < 3 or
-                coverage.min() < self.weak_edge_coverage):
+        mapped_l = mapped.tolist()
+        xmin = min(p[0] for p in mapped_l)
+        xmax = max(p[0] for p in mapped_l)
+        ymin = min(p[1] for p in mapped_l)
+        ymax = max(p[1] for p in mapped_l)
+        if xmin < 0 or ymin < 0 or xmax >= gw - 1 or ymax >= gh - 1:
             return None
-        score = float(np.median(contrast) + 60.0 * coverage.mean())
+        values = sample_points(gray, mapped).tolist()
+        n = len(self._sample_t)
+        coverage = []
+        contrasts = []
+        for edge in range(4):
+            hits = 0
+            for j in range(n):
+                base = (edge * n + j) * 3
+                v0, v1, bright = values[base], values[base + 1], values[base + 2]
+                # 暗带两点取最大值：显示器窄边框的第二点可能已经跨进亮屏，取大值即判它不达标。
+                dark = v0 if v0 > v1 else v1
+                contrast = bright - dark
+                contrasts.append(contrast)
+                if contrast >= self.min_edge_contrast and dark <= bright * self.max_dark_ratio:
+                    hits += 1
+            coverage.append(hits / float(n))
+        strong = sum(1 for c in coverage if c >= self.min_edge_coverage)
+        if strong < 3 or min(coverage) < self.weak_edge_coverage:
+            return None
+        contrasts.sort()
+        mid = len(contrasts) // 2
+        median = contrasts[mid] if len(contrasts) % 2 else 0.5 * (contrasts[mid - 1] + contrasts[mid])
+        score = float(median + 60.0 * (sum(coverage) / float(len(coverage))))
         return dict(matrix=phys_to_img, coverage=coverage, score=score,
-                    contrast=float(np.median(contrast)),
-                    min_contrast=float(contrast.min()))
+                    contrast=float(median), min_contrast=float(contrasts[0]))
 
-    def _verify(self, gray, q, kind):
-        """把提案四边形当作物理解释一遍：带宽、亮度、覆盖率、内外框都自洽才算通过。"""
-        q = order_quad(q)
+    def _verify(self, gray, q, kind, ordered=False):
+        """把提案四边形当作物理解释一遍：带宽、亮度、覆盖率、内外框都自洽才算通过。
+
+        `ordered=True` 表示入参已是循环顺序（精修角点由相邻边求交得到，顺序天然保持），
+        省掉 `order_quad` 的一串小数组运算。先试上一帧的横放/竖放解释，通过就不再试另一种。
+        """
+        q = np.asarray(q, np.float32).reshape(4, 2) if ordered else order_quad(q)
+        self._verify_count += 1
         if not self._valid_quad(q, gray.shape):
             return None
         # 正方框（显示器、窗格）在这一步出局：靶纸的外框/纸边都不是正方形。
@@ -2303,13 +2565,18 @@ class RectangleCenterDetector:
         if not (self.aspect_min <= _aspect_py(q) <= self.aspect_max):
             return None
         best = None
-        for width, height in self._physical_layouts(q):
+        layouts = self._physical_layouts(q)
+        cached = self._layout
+        if cached is not None and cached in layouts:
+            layouts = (cached,) + tuple(item for item in layouts if item != cached)
+        for width, height in layouts:
             evidence = self._profile(gray, q, kind, width, height)
             if evidence is None:
                 continue
             matrix = evidence["matrix"]
-            outer = project_points(matrix, rect_quad(width, height)).astype(np.float32)
-            inner = project_points(matrix, rect_quad(width, height, self.tape_mm)).astype(np.float32)
+            # 外框四角 + 内框四角一次映射完：板上一次 perspectiveTransform 比两次便宜。
+            both = project_points(matrix, self._corner_pair(width, height))
+            outer, inner = both[:4], both[4:]
             if not self._valid_quad(outer, gray.shape):
                 continue
             item = dict(quad=q, outer_quad=outer, inner_quad=inner, kind=kind,
@@ -2318,59 +2585,43 @@ class RectangleCenterDetector:
                         min_contrast=evidence["min_contrast"], coverage=evidence["coverage"])
             if best is None or item["score"] > best["score"]:
                 best = item
+            if (width, height) == cached:
+                break                      # 沿用上帧解释即通过 → 另一种不试了
+        if best is not None:
+            self._layout = (best["width_mm"], best["height_mm"])
         return best
 
     def _refine(self, gray, q, kind, radius):
-        """当前帧窄带梯度采样 → 每边鲁棒拟线 → 相邻求交，得到亚像素四角。"""
-        q = np.asarray(q, np.float32)
-        if edge_lengths(q).min() < 10:
-            return None
-        points, base, normals, offsets = refine_sample_points(q, self._sample_t, radius)
-        h, w = gray.shape
-        valid = ((points[..., 0] >= 1) & (points[..., 0] < w - 1) &
-                 (points[..., 1] >= 1) & (points[..., 1] < h - 1)).all(axis=2)
-        values = sample_points(gray, points).astype(np.float32)
-        gradient = values[:, :, 2:] - values[:, :, :-2]
-        # 内框：向内是亮纸面（梯度为正）；外框：向内先跨过暗带（梯度为负）。
-        if kind == "outer":
-            gradient *= -1
-        penalty = np.abs(offsets[1:-1])[None, None, :] * 0.35
-        idx = np.argmax(gradient - penalty, axis=2)
-        strength = np.take_along_axis(gradient, idx[..., None], axis=2)[..., 0]
-        shift = offsets[idx + 1]
-        min_points = max(5, int(len(self._sample_t) * self.weak_edge_coverage))
-        lines = []
-        for i in range(4):
-            good = valid[i] & (strength[i] >= self.min_edge_contrast * 0.65)
-            if good.sum() < min_points:
-                return None
-            median = float(np.median(shift[i, good]))
-            spread = float(np.median(np.abs(shift[i, good] - median)))
-            good &= np.abs(shift[i] - median) <= max(2.5, spread * 3.0)
-            if good.sum() < 5:
-                return None
-            pts = base[i, good] + shift[i, good, None] * normals[i]
-            vx, vy, x, y = cv2.fitLine(pts, cv2.DIST_HUBER, 0, 0.01, 0.01).reshape(4)
-            residual = np.abs((pts[:, 0] - x) * vy - (pts[:, 1] - y) * vx)
-            if np.median(residual) > self.max_line_residual:
-                return None
-            lines.append([-vy, vx, vy * x - vx * y])
-        lines = np.asarray(lines, np.float64)
-        crossings = np.cross(np.roll(lines, 1, axis=0), lines)
-        if np.any(np.abs(crossings[:, 2]) < 1e-8):
-            return None
-        refined = (crossings[:, :2] / crossings[:, 2:]).astype(np.float32)
-        if np.linalg.norm(refined - q, axis=1).max() > radius * 2.8:
+        """当前帧窄带梯度采样 → 每边鲁棒拟线 → 相邻求交，得到亚像素四角。
+
+        数学在算法层 `refine_quad`（采样整批算、拟合用纯 Python），本函数只做计时与收口。
+        """
+        started = time.perf_counter()
+        refined = refine_quad(gray, q, self._sample_t, self._sample_t_inv, radius, kind,
+                              self.min_edge_contrast, self.max_line_residual,
+                              self.weak_edge_coverage, self._offsets(radius))
+        self._timing["ref"] += (time.perf_counter() - started) * 1000.0
+        if refined is None:
             return None
         return refined if self._valid_quad(refined, gray.shape) else None
 
-    def _candidate_quads(self, mask):
-        """暗块外轮廓（outer）+ 亮面补集轮廓（inner）都做提案，去重后按面积取前 N。"""
-        h, w = mask.shape
-        min_area = max(self.min_contour_area, mask.size * self.min_area_ratio)
-        max_area = mask.size * self.max_area_ratio
+    def _candidate_quads(self, mask, only_kind=None):
+        """暗块外轮廓（outer）+ 亮面补集轮廓（inner）都做提案，去重后按面积取前 N。
+
+        `only_kind` 限定只扫一类：ROI 重搜时沿用上帧的 kind，省掉另一半
+        —— 亮面补集要对整幅取反并遍历上百条轮廓，在板上是这一层最贵的一步；
+        真找不到再由调用方回全图，那时两类都扫。
+        """
+        size = mask.size
+        min_area = max(self.min_contour_area, size * self.min_area_ratio)
+        max_area = size * self.max_area_ratio
         candidates = []
-        for source, kind, limit in ((mask, "outer", None), (cv2.bitwise_not(mask), "inner", self.max_contours)):
+        sources = ((mask, "outer", None), (None, "inner", self.max_contours))
+        for source, kind, limit in sources:
+            if only_kind is not None and kind != only_kind:
+                continue
+            if source is None:
+                source = cv2.bitwise_not(mask)
             contours = cv2.findContours(source, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2]
             if limit is not None:
                 contours = contours[:limit]
@@ -2405,8 +2656,11 @@ class RectangleCenterDetector:
                 unique.append(candidate)
         return sorted(unique, key=lambda item: item[2], reverse=True)[:self.max_candidates]
 
-    def _scan(self, gray, roi=None):
-        """在 roi（或整幅）里做一次"降采样 → 阈值 → 提案 → 验证 → 精修"。"""
+    def _scan(self, gray, roi=None, only_kind=None):
+        """在 roi（或整幅）里做一次"降采样 → 阈值 → 提案 → 验证 → 精修"。
+
+        `only_kind` 只扫一类轮廓（ROI 重搜沿用上帧 kind），全图搜索保持两类都试。
+        """
         x, y, w, h = roi if roi is not None else (0, 0, gray.shape[1], gray.shape[0])
         crop = gray[y:y + h, x:x + w]
         if crop.size == 0:
@@ -2435,23 +2689,23 @@ class RectangleCenterDetector:
             self._search_count += 1
             if self.keep_stages:
                 self.last_stages = dict(binary=mask)
-            proposals = self._candidate_quads(mask)
+            proposals = self._candidate_quads(mask, only_kind)
             self._proposals += len(proposals)
-            self._timing["prep"] += (time.perf_counter() - started) * 1000.0
+            self._timing["cand"] += (time.perf_counter() - started) * 1000.0
             for q, kind, _area in proposals:
                 q = q * xy_scale + origin
                 started = time.perf_counter()
                 verified = self._verify(gray, q, kind)
-                self._timing["comp"] += (time.perf_counter() - started) * 1000.0
+                self._timing["ver"] += (time.perf_counter() - started) * 1000.0
                 if verified is None:
                     continue
-                started = time.perf_counter()
                 refined = self._refine(gray, q, kind, self.refine_radius)
                 if refined is not None:
-                    precise = self._verify(gray, refined, kind)
+                    started = time.perf_counter()
+                    precise = self._verify(gray, refined, kind, ordered=True)
+                    self._timing["ver"] += (time.perf_counter() - started) * 1000.0
                     if precise is not None:
                         verified = precise
-                self._timing["quad"] += (time.perf_counter() - started) * 1000.0
                 verified["threshold"] = threshold
                 return verified
         return None
@@ -2482,20 +2736,24 @@ class RectangleCenterDetector:
         g = to_gray_frame(gray)
         self._frame += 1
         self._search_count = self._threshold_count = self._proposals = 0
-        self._timing = dict(prep=0.0, comp=0.0, quad=0.0)
+        self._verify_count = 0
+        self._timing = dict(prep=0.0, cand=0.0, ver=0.0, ref=0.0)
         candidate, search_mode = None, None
         if self._track is not None and g.size:
-            old_q, kind = self._track["detected_quad"], self._track["kind"]
-            q = self._refine(g, old_q, kind, self.track_radius)
+            old_q, track_kind = self._track["detected_quad"], self._track["kind"]
+            q = self._refine(g, old_q, track_kind, self.track_radius)
             if q is not None:
-                candidate = self._verify(g, q, kind)
+                started = time.perf_counter()
+                candidate = self._verify(g, q, track_kind, ordered=True)
+                self._timing["ver"] += (time.perf_counter() - started) * 1000.0
             if candidate is not None:
                 search_mode = "track"
             else:
                 # 预测 ROI 内重搜一次；同一帧内完成，不拿上一帧的角点冒充本帧测量。
+                # 只扫上帧那一类轮廓：ROI 重搜是"常见失败"，必须比全图搜索便宜一个量级。
                 roi = self._search_roi(g)
                 if roi is not None:
-                    candidate = self._scan(g, roi)
+                    candidate = self._scan(g, roi, only_kind=track_kind)
                     if candidate is not None:
                         search_mode = "roi_search"
         if candidate is None and g.size:
@@ -2524,8 +2782,9 @@ class RectangleCenterDetector:
                               self._smooth[1] + alpha * (raw[1] - self._smooth[1]))
                 self._smooth = smooth
                 result = self._make_result(candidate, raw, smooth, search_mode)
-        result.update(masks=1, proposals=self._proposals, search_count=self._search_count,
-                      threshold=self._threshold_count, reject=dict(proposals=self._proposals),
+        result.update(masks=1, proposals=self._proposals, verifies=self._verify_count,
+                      search_count=self._search_count, threshold=self._threshold_count,
+                      reject=dict(proposals=self._proposals),
                       t_ms=dict(self._timing), build=BUILD_ID)
         self.last = finish_result(result, ts,
                                   (int(g.shape[1]), int(g.shape[0])) if g.size else (0, 0),
@@ -2550,7 +2809,7 @@ class RectangleCenterDetector:
                           int(bx.max() - bx.min()), int(by.max() - by.min())),
                     area=_poly_area_py(outer), aspect=_aspect_py(inner),
                     band=dict(paper=cand["contrast"], contrast=cand["contrast"]),
-                    confidence=float(np.mean(cand["coverage"])),
+                    confidence=float(sum(cand["coverage"]) / max(1, len(cand["coverage"]))),
                     width_mm=float(self.model_mm[0]), height_mm=float(self.model_mm[1]),
                     rect_to_image=cand["rect_to_image"],
                     partial=False, hold=False, lost=0)
@@ -2697,11 +2956,12 @@ FAULT = "FAULT"      # 链路/机械故障，停机不再发指令
 
 
 class GimbalAim:
-    """基于像素误差的两轴增量比例控制器 + 状态机。
+    """基于像素误差的两轴增量 PID 控制器 + 状态机。
 
     - 闭环输入 = ``result["dx"]/["dy"]``（靶心 − 光斑，见 `deviation`）；
-    - 每帧只发一帧**相对位置**命令（0xFD、mode=0），单帧脉冲限幅；
-      速度按误差排（远快近慢）、起停斜坡随指令下发，驱动器自己走完加/减速；
+    - PID 输出等效像素修正量，再用标定系数换算成单帧相对脉冲；
+      单次限幅、误差死区、滤波微分与积分抗饱和共同抑制超调和抖动；
+    - 速度按误差排（远快近慢）、起停斜坡随指令下发，驱动器自己走完加/减速；
     - 状态机 ``BOOT / COARSE / FINE / SETTLE / HOLD / FAULT``；
     - 保护：离群拒收（``JUMP_REJECT_PX``）、死区（``DEADBAND_PX``）、指令限频
       （``COMMAND_INTERVAL_S``）、单帧限幅（``MAX_STEP_PULSES``）、发散看护（``DIVERGE_GUARD``）。
@@ -2727,6 +2987,10 @@ class GimbalAim:
         self._stops = []
         self._guard_error = {"yaw": None, "pitch": None}
         self._diverge = {"yaw": 0, "pitch": 0}
+        self._pid_integral = {"yaw": 0.0, "pitch": 0.0}
+        self._pid_previous_error = {"yaw": None, "pitch": None}
+        self._pid_previous_time = {"yaw": None, "pitch": None}
+        self._pid_derivative = {"yaw": 0.0, "pitch": 0.0}
         self._gate = {"yaw": "-", "pitch": "-"}   # 最后一次没发指令的原因（排障用）
         self._tx = {"yaw": 0, "pitch": 0}         # 已下发指令计数（排障用）
         # 运行期可改的换算系数与方向：开机自标定直接写这里，不改磁盘配置。
@@ -2778,6 +3042,7 @@ class GimbalAim:
                 self._jump = {"yaw": 0, "pitch": 0}
                 self._guard_error = {"yaw": None, "pitch": None}
                 self._diverge = {"yaw": 0, "pitch": 0}
+                self._reset_pid()
         self._last_measurement_time = self._captured_at = captured
         self._lost = 0
         for axis, error in (("yaw", dx), ("pitch", dy)):
@@ -2822,6 +3087,7 @@ class GimbalAim:
     def _on_lost(self, now):
         self._guard_error = {"yaw": None, "pitch": None}
         self._diverge = {"yaw": 0, "pitch": 0}
+        self._reset_pid()
         self._lost += 1
         self.state = HOLD
         return self._emit(None, None, {"yaw": None, "pitch": None})
@@ -2832,12 +3098,62 @@ class GimbalAim:
             return float(abs(error) > coarse)
         return max(0., min(1., (abs(error)-fine)/max(.001, coarse-fine)))
 
-    def _gain(self, axis, error):
-        fine = float(getattr(self.cfg, "GAIN_"+axis.upper(), .3))
-        coarse = float(getattr(self.cfg, "GAIN_COARSE", .65))
-        if not 0 < fine <= 1 or not 0 < coarse <= 1:
-            raise ValueError("gain must be in (0, 1]")
-        return fine + self._mix(error)*(coarse-fine)
+    def _reset_pid(self, axis=None):
+        axes = ("yaw", "pitch") if axis is None else (axis,)
+        for name in axes:
+            self._pid_integral[name] = 0.0
+            self._pid_previous_error[name] = None
+            self._pid_previous_time[name] = None
+            self._pid_derivative[name] = 0.0
+
+    def _pid_correction(self, axis, error, now):
+        """返回带符号的等效像素修正量，dt 使用图像采集时间。"""
+        kp = float(getattr(self.cfg, "PID_KP_"+axis.upper(), 0.22))
+        ki = float(getattr(self.cfg, "PID_KI_"+axis.upper(), 0.01))
+        kd = float(getattr(self.cfg, "PID_KD_"+axis.upper(), 0.06))
+        i_limit = float(getattr(self.cfg, "PID_I_LIMIT", 20.0))
+        output_limit = float(getattr(self.cfg, "PID_MAX_CORRECTION_PX", 40.0))
+        max_dt = float(getattr(self.cfg, "PID_MAX_DT_S", 0.50))
+        d_filter = float(getattr(self.cfg, "PID_D_FILTER", 0.75))
+        if (not all(map(math.isfinite, (kp, ki, kd, i_limit, output_limit,
+                                        max_dt, d_filter))) or kp <= 0 or ki < 0 or
+                kd < 0 or i_limit <= 0 or output_limit <= 0 or max_dt <= 0 or
+                not 0 <= d_filter < 1):
+            self.fault("invalid_pid:"+axis)
+            return None
+
+        captured = self._captured_at
+        previous_time = self._pid_previous_time[axis]
+        previous_error = self._pid_previous_error[axis]
+        dt = captured-previous_time if previous_time is not None else 0.0
+        if dt <= 0 or dt > max_dt:
+            self._pid_integral[axis] = 0.0
+            self._pid_derivative[axis] = 0.0
+            dt = 0.0
+            derivative = 0.0
+        elif previous_error is not None:
+            raw_derivative = (error-previous_error)/dt
+            derivative = (d_filter*self._pid_derivative[axis] +
+                          (1.0-d_filter)*raw_derivative)
+        else:
+            derivative = 0.0
+
+        integral = self._pid_integral[axis]
+        if dt > 0:
+            integral = max(-i_limit, min(i_limit, integral+error*dt))
+        raw = kp*error + ki*integral + kd*derivative
+        correction = max(-output_limit, min(output_limit, raw))
+        # Conditional integration prevents the I term from pushing farther into saturation.
+        if dt > 0 and (raw-correction)*error > 0:
+            integral = self._pid_integral[axis]
+            raw = kp*error + ki*integral + kd*derivative
+            correction = max(-output_limit, min(output_limit, raw))
+
+        self._pid_integral[axis] = integral
+        self._pid_previous_error[axis] = error
+        self._pid_previous_time[axis] = captured
+        self._pid_derivative[axis] = derivative
+        return correction
 
     def _speed(self, error):
         """远快近慢：目标角速度随误差线性上升，上下限夹住。
@@ -2855,6 +3171,7 @@ class GimbalAim:
             self._busy_until[name] = now
             self._capture_after[name] = now
             self._direction[name] = 0.
+            self._reset_pid(name)
 
     def _axis_command(self, axis, error, now):
         cfg = self.cfg
@@ -2872,6 +3189,7 @@ class GimbalAim:
             self._jump[axis] = 0
         if abs(error) <= self._deadband():
             self._gate[axis] = "dead"
+            self._reset_pid(axis)
             return None
         interval = float(getattr(cfg, "COMMAND_INTERVAL_S", 0.08))
         if now - self.last_command_time[axis] < interval:
@@ -2904,8 +3222,16 @@ class GimbalAim:
                 self._gate[axis] = "scale"
                 self.fault("invalid_scale:"+axis)
                 return None
-            pulses = min(max_pulses, max(1, int(round(abs(error) * ppp * self._gain(axis, error)))))
-            ccw = error * sign > 0
+            correction = self._pid_correction(axis, error, now)
+            if correction is None or self.state == FAULT:
+                self._gate[axis] = "pid"
+                return None
+            requested_pulses = int(round(abs(correction) * ppp))
+            if requested_pulses < 1:
+                self._gate[axis] = "quantized"
+                return None
+            pulses = min(max_pulses, requested_pulses)
+            ccw = correction * sign > 0
         if not math.isfinite(sign) or abs(sign) != 1:
             self._gate[axis] = "dir"
             self.fault("invalid_direction:"+axis)
@@ -3303,7 +3629,8 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
     cam, worker, controller, preview = (state[k] for k in ('camera', 'worker', 'controller', 'preview'))
     capture_rate = FrameRate()
     last_log = clock.perf_counter()
-    read_times, draw_times, loop_times = [], [], []
+    read_times, loop_times = [], []
+    draw_avg = draw_max = 0.0
     poller = FramePoller(cam, image, getattr(cfg, 'LENS_CORR', False),
                          getattr(cfg, 'LENS_STRENGTH', 1.5), clock)
     buttons = state.get('buttons')
@@ -3329,28 +3656,31 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
             raise RuntimeError('vision worker failed: ' + worker.error)
         result, laser, age = display_result(snapshot, now, cfg.RESULT_MAX_AGE_S)
         if preview.due(now):
-            t_draw = clock.perf_counter()
             try:
-                draw_preview(cfg, preview, aligned_frame(snapshot, gray, result), result,
-                              laser, age, fps, snapshot['status'] if snapshot else 'waiting', now)
+                frame = aligned_frame(snapshot, gray, result)
+                if frame is gray:
+                    # 借用的相机缓冲会被下一次 read 覆写，显示线程必须持有自己的一份。
+                    frame = np.array(gray, dtype=np.uint8, order='C', copy=True)
+                draw_preview(cfg, preview, frame, result, laser, age, fps,
+                             snapshot['status'] if snapshot else 'waiting', now)
             except Exception as exc:
                 # 绘制/转换错误属于显示，绝不能升级成电机错误。
                 preview.enabled = False
                 print('[preview] render disabled: %s' % exc)
-            draw_times.append((clock.perf_counter()-t_draw)*1000)
         loop_times.append((clock.perf_counter()-started)*1000)
         now = clock.perf_counter()
         if now-last_log >= cfg.LOG_INTERVAL:
             capture_fps, _ = capture_rate.values(now)
             display_fps, low1 = preview.rate.values(now)
             avg, p95, worst, n = preview.take_show_stats()
+            draw_avg, draw_max, _draw_n = preview.take_draw_stats()
             mean = lambda values: float(np.mean(values)) if values else 0.
             loop_avg = mean(loop_times)
             detector_result = snapshot.get('detector_result', snapshot['result']) if snapshot else {}
             print(perf_line(build_id, capture_fps, display_fps, low1, fps, result,
-                             mean(read_times), mean(draw_times), loop_avg, avg, p95, worst, n, age,
+                             mean(read_times), draw_avg, loop_avg, avg, p95, worst, n, age,
                              preview.shown, preview.dropped, worker.dropped,
-                             detector_result=detector_result))
+                             detector_result=detector_result, draw_max=draw_max))
             metrics = worker.metrics(now)
             print('[throughput] valid_fps=%.1f valid_low1=%.1f worker_p95=%.1fms' %
                   (metrics['valid_fps'], metrics['valid_low1'], metrics['worker_p95_ms']))
@@ -3361,7 +3691,7 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
             if loop_avg > MAIN_LOOP_SLOW_MS:
                 print('[preview] main loop slow: loop=%.0fms（不含 show）；看 read= 是否偏大' % loop_avg)
             last_log = now
-            read_times.clear(); draw_times.clear(); loop_times.clear()
+            read_times.clear(); loop_times.clear()
 
 
 def _release(state):

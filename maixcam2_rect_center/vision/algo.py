@@ -30,7 +30,7 @@ import numpy as np
 __all__ = [
     "line_cross", "quad_diagonal_center", "poly_area", "edge_lengths", "order_quad",
     "project_points", "rect_quad", "valid_quad",
-    "sample_points", "profile_samples", "refine_sample_points",
+    "sample_points", "profile_samples", "refine_sample_points", "refine_quad",
     "deviation",
 ]
 
@@ -64,14 +64,28 @@ def quad_diagonal_center(quad):
 
 
 def poly_area(quad):
-    """有向面积（图像坐标 y 向下时，顺时针为负）。用于判四边形绕向。"""
-    return float(cv2.contourArea(np.asarray(quad, np.float32).reshape(-1, 1, 2), oriented=True))
+    """有向面积（图像坐标 y 向下时，顺时针为负）。用于判四边形绕向。
+
+    与 `cv2.contourArea(..., oriented=True)` 同式（鞋带公式），纯 Python 少一次调用。
+    """
+    pts = [(float(p[0]), float(p[1])) for p in quad]
+    total = 0.0
+    for i in range(len(pts)):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % len(pts)]
+        total += x1 * y2 - x2 * y1
+    return total * 0.5
 
 
 def edge_lengths(quad):
-    """四条边的长度，按顶点循环顺序返回。"""
-    q = np.asarray(quad, np.float32).reshape(4, 2)
-    return np.linalg.norm(np.roll(q, -1, axis=0) - q, axis=1)
+    """四条边的长度，按顶点循环顺序返回（list，纯 Python）。"""
+    pts = [(float(p[0]), float(p[1])) for p in quad]
+    out = []
+    for i in range(len(pts)):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % len(pts)]
+        out.append(math.hypot(x2 - x1, y2 - y1))
+    return out
 
 
 def order_quad(points):
@@ -104,24 +118,37 @@ def valid_quad(quad, shape, min_side, min_area, allow_border=False, min_sine=0.1
     """四边形合法性门：不出画、凸、最短边够长、相邻边不共线、面积够大。
 
     min_sine 是相邻边夹角的正弦下限（0.16 ≈ 9°），挡"几乎退化成一条线"的提案。
-    阈值由调用方传入，本层不读 config。
+    阈值由调用方传入，本层不读 config。四点的算术一律纯 Python：
+    板上一次 numpy 调用的固定开销比这十几次乘加还贵。
     """
-    q = np.asarray(quad, np.float32).reshape(4, 2)
+    pts = [(float(p[0]), float(p[1])) for p in quad]
+    if len(pts) != 4:
+        return False
     h, w = shape[0], shape[1]
     margin = 1 if allow_border else 2
-    if (q[:, 0].min() < margin or q[:, 1].min() < margin or
-            q[:, 0].max() >= w - margin or q[:, 1].max() >= h - margin):
+    for x, y in pts:
+        if x < margin or y < margin or x >= w - margin or y >= h - margin:
+            return False
+    edges = []
+    for i in range(4):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % 4]
+        edges.append((x2 - x1, y2 - y1))
+    lengths = [math.hypot(e[0], e[1]) for e in edges]
+    if min(lengths) < float(min_side):
         return False
-    if not cv2.isContourConvex(q.reshape(-1, 1, 2)):
-        return False
-    e = np.roll(q, -1, axis=0) - q
-    lengths = np.linalg.norm(e, axis=1)
-    if lengths.min() < float(min_side):
-        return False
-    cross = np.abs(e[:, 0] * np.roll(e[:, 1], -1) - e[:, 1] * np.roll(e[:, 0], -1))
-    if np.min(cross / (lengths * np.roll(lengths, -1) + 1e-6)) < float(min_sine):
-        return False
-    return abs(poly_area(q)) >= float(min_area)
+    turn = 0
+    for i in range(4):
+        ax, ay = edges[i]
+        bx, by = edges[(i + 1) % 4]
+        cross = ax * by - ay * bx
+        if turn == 0:
+            turn = 1 if cross > 0 else -1
+        elif (cross > 0) != (turn > 0):
+            return False                      # 反号 → 非凸
+        if abs(cross) / (lengths[i] * lengths[(i + 1) % 4] + 1e-6) < float(min_sine):
+            return False
+    return abs(poly_area(pts)) >= float(min_area)
 
 
 # ================================================================== 采样
@@ -164,21 +191,141 @@ def profile_samples(kind, width, height, tape, t, paper_inset=4.0):
     return out
 
 
-def refine_sample_points(quad, t, radius):
+def refine_sample_points(quad, t, t_inv, radius, offsets):
     """构造沿边法线的窄带采样点，返回 (points, base, normals, offsets)。
 
     points 形如 (4边, len(t), 2*radius+1, 2)：每条边每个采样位置取一排灰度，
     梯度极值即亚像素边位置；base/normals 供调用方把位移还原成图像坐标。
+
+    只有"把 4 个点铺成采样网格"这一步用 numpy；法线/底点就 4 个点，纯 Python 算完再
+    一次性转数组 —— 板上省下的是**调用次数**，不是像素数。
     """
     q = np.asarray(quad, np.float32).reshape(4, 2)
+    ql = q.tolist()
+    cx = (ql[0][0] + ql[1][0] + ql[2][0] + ql[3][0]) * 0.25
+    cy = (ql[0][1] + ql[1][1] + ql[2][1] + ql[3][1]) * 0.25
+    normals = []
+    for i in range(4):
+        x1, y1 = ql[i]
+        x2, y2 = ql[(i + 1) % 4]
+        nx = cx - (x1 + x2) * 0.5
+        ny = cy - (y1 + y2) * 0.5
+        length = math.hypot(nx, ny)
+        if length < 1e-6:
+            return None, None, None, None
+        normals.append((nx / length, ny / length))
+    nrm = np.asarray(normals, np.float32)
     nxt = np.roll(q, -1, axis=0)
-    center = q.mean(axis=0)
-    normals = center[None, :] - (q + nxt) * 0.5
-    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
-    base = q[:, None, :] * (1 - t[None, :, None]) + nxt[:, None, :] * t[None, :, None]
-    offsets = np.arange(-radius, radius + 1, dtype=np.float32)
-    points = base[:, :, None, :] + normals[:, None, None, :] * offsets[None, None, :, None]
-    return points, base, normals, offsets
+    base = q[:, None, :] * t_inv[None, :, None]
+    base += nxt[:, None, :] * t[None, :, None]
+    points = base[:, :, None, :] + nrm[:, None, None, :] * offsets[None, None, :, None]
+    return points, base, nrm, offsets
+
+
+# ------------------------------------------------------------------ 四边精修
+def _median(values):
+    """纯 Python 中位数（≤24 个数；板上 numpy 调用比排序本身贵得多）。"""
+    s = sorted(values)
+    n = len(s)
+    if not n:
+        return 0.0
+    mid = n // 2
+    return s[mid] if n % 2 else 0.5 * (s[mid - 1] + s[mid])
+
+
+def refine_quad(gray, quad, t, t_inv, radius, kind, min_contrast, max_residual,
+                weak_coverage=0.25, offsets=None):
+    """当前帧窄带梯度采样 → 每边鲁棒拟线 → 相邻求交，返回亚像素四角或 None。
+
+    与"逐边调 numpy"的写法相比，这里只有采样/梯度用整批数组运算，
+    中位数、去离群、最小二乘拟线、求交全部在 `tolist()` 之后用纯 Python 完成 ——
+    板上一次 numpy 调用的固定开销，比几十个数排序贵一个数量级。
+
+    判据与原实现一致：每边有效点 >= max(5, 采样数×weak_coverage)、
+    拟线中位残差 <= max_residual、角点相对入参位移 <= 2.8×radius。
+    """
+    q = np.asarray(quad, np.float32).reshape(4, 2)
+    # 边长门：四点距离用纯 Python，避免为 4 个数付 numpy 的钱。
+    ql = q.tolist()
+    for i in range(4):
+        x1, y1 = ql[i]
+        x2, y2 = ql[(i + 1) % 4]
+        if math.hypot(x2 - x1, y2 - y1) < 10.0:
+            return None
+    if offsets is None:
+        offsets = np.arange(-radius, radius + 1, dtype=np.float32)
+    points, base, normals, offsets = refine_sample_points(q, t, t_inv, radius, offsets)
+    if points is None:
+        return None
+    h, w = gray.shape
+    values = sample_points(gray, points)
+    gradient = values[:, :, 2:] - values[:, :, :-2]
+    # 内框：向内是亮纸面（梯度为正）；外框：向内先跨过暗带（梯度为负）。
+    if kind == "outer":
+        gradient = -gradient
+    score = gradient - (np.abs(offsets[1:-1]) * 0.35)
+    idx = score.argmax(axis=2)
+    strength = np.take_along_axis(gradient, idx[..., None], axis=2)[..., 0]
+    shift = offsets[idx + 1]
+    # 采样点是否落在画内：以底点 ±(radius+1) 保守判定（纯 Python，省 8 次数组比较）。
+    # 越靠近画边的采样因此略严格 —— 与"整框必须完整可见"的口径一致。
+    margin = float(radius) + 1.0
+    base_l, normals_l = base.tolist(), normals.tolist()
+    valid_l = [[(1.0 + margin <= bx < w - 1.0 - margin and
+                 1.0 + margin <= by < h - 1.0 - margin)
+                for bx, by in edge] for edge in base_l]
+    shift_l, strength_l = shift.tolist(), strength.tolist()
+
+    min_points = max(5, int(len(t) * weak_coverage))
+    lines = []
+    for i in range(4):
+        sh, st, ok = shift_l[i], strength_l[i], valid_l[i]
+        base_edge = base_l[i]
+        nx, ny = normals_l[i]
+        picked = [sh[j] for j in range(len(sh)) if ok[j] and st[j] >= min_contrast * 0.65]
+        if len(picked) < min_points:
+            return None
+        median = _median(picked)
+        deviations = [abs(v - median) for v in picked]
+        spread = _median(deviations)
+        limit = max(2.5, spread * 3.0)
+        pts = []
+        for j in range(len(sh)):
+            if ok[j] and st[j] >= min_contrast * 0.65 and abs(sh[j] - median) <= limit:
+                pts.append((base_edge[j][0] + sh[j] * nx, base_edge[j][1] + sh[j] * ny))
+        if len(pts) < 5:
+            return None
+        # 总体最小二乘（主方向）拟合直线 —— 与 cv2.fitLine(DIST_L2) 同解，
+        # 离群点已由上面的中位数门剔除，不再需要 Huber 权重。
+        n = float(len(pts))
+        mx = sum(p[0] for p in pts) / n
+        my = sum(p[1] for p in pts) / n
+        sxx = syy = sxy = 0.0
+        for px, py in pts:
+            dx, dy = px - mx, py - my
+            sxx += dx * dx
+            syy += dy * dy
+            sxy += dx * dy
+        theta = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
+        vx, vy = math.cos(theta), math.sin(theta)
+        residual = _median([abs((px - mx) * vy - (py - my) * vx) for px, py in pts])
+        if residual > max_residual:
+            return None
+        lines.append((-vy, vx, vy * mx - vx * my))
+
+    refined = []
+    for i in range(4):
+        a1, b1, c1 = lines[i - 1]
+        a2, b2, c2 = lines[i]
+        det = a1 * b2 - b1 * a2
+        if abs(det) < 1e-8:
+            return None
+        refined.append(((b1 * c2 - c1 * b2) / det, (c1 * a2 - a1 * c2) / det))
+    limit = radius * 2.8
+    for i in range(4):
+        if math.hypot(refined[i][0] - ql[i][0], refined[i][1] - ql[i][1]) > limit:
+            return None
+    return np.asarray(refined, np.float32)
 
 
 # ================================================================== 偏差
