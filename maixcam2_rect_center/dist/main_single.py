@@ -10,13 +10,13 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-03 18:18:09
-    config.py                    sha1=47a12825eb85
+生成时间：2026-12-03 18:19:26
+    config.py                    sha1=c99adbc04b23
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=7b8df44fb443
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=a4578a955777
-    vision/logic.py              sha1=aa5b1bc768af
+    vision/logic.py              sha1=5b3eb97497c2
     vision/maixvision_stream.py  sha1=c30d784f26a0
     vision/output.py             sha1=e5a3bd7d722f
     vision/poll.py               sha1=992056fd530e
@@ -26,7 +26,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': '47a12825eb85a9c9894e09ee3fe7778bfbb09f59', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': 'e5a3bd7d722fa3959099e9c32a2aa470090ed955', 'vision/logic.py': 'aa5b1bc768af93a20f9e393def19bb8a0a9a239e', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': 'c99adbc04b23182c3e2e8ad825b9f4769edc252b', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': 'e5a3bd7d722fa3959099e9c32a2aa470090ed955', 'vision/logic.py': '5b3eb97497c26d8f23e21959e970d63b4db0763c', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -145,11 +145,12 @@ class Config:
     FILTER_RESET_PX = 25.0        # 单帧跳变超过它直接对齐，不拖尾
     RECT_MODEL_MM = (TARGET_LONG_MM, TARGET_SHORT_MM)  # 纸面模型尺寸；只影响 width_mm/height_mm 输出
     RECT_KEEP_STAGES = False      # 真：把二值图留在 last_stages，供 --stage 导出
-    # ★ 掉锁重搜的单帧时间上限（毫秒），0 = 不限制。只截断"这一帧还继续找不找"，
-    #   不改任何判据（带宽/亮度/覆盖率/形状门一个都不放松）。为什么要有它：全图搜索按
-    #   轮廓逐个取包围盒+面积，板上一条轮廓约 2 次图像库调用，画面越乱越贵
-    #   （掉锁帧实测 100~400ms，更早版本 500~1400ms）；而超过 RESULT_MAX_AGE_S(0.40s)
-    #   的结果算完即丢，那段时间白付，还连带拖慢采集与显示。
+    # ★ 重搜的单帧时间上限（毫秒），0 = 不限制。只截断"这一帧还继续验不验"，
+    #   不改任何判据（带宽/亮度/覆盖率/形状门一个都不放松）；**提案阶段不截断**，
+    #   所以候选集与不设预算时完全一致（见 logic._candidate_quads 的说明）。
+    #   为什么要有它：板上一次带宽体检约 9ms，一个 `_scan` 最多 8 候选 × 2 档阈值，
+    #   掉锁一帧曾经冲到 100~400ms（更早版本 500~1400ms）；而超过
+    #   RESULT_MAX_AGE_S(0.40s) 的结果算完即丢，那段时间白付还拖慢采集与显示。
     SEARCH_BUDGET_MS = 150.0
 
     # ---- 激光光斑读数（相机与激光固连，光斑位置近似固定）----
@@ -2277,7 +2278,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.2.3-2026-12-03"
+BUILD_ID = "2.2.4-2026-12-03"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -2552,13 +2553,13 @@ class RectangleCenterDetector:
             return None
         return refined if self._valid_quad(refined, gray.shape) else None
 
-    def _candidate_quads(self, mask, deadline=None):
+    def _candidate_quads(self, mask):
         """暗块外轮廓（outer）+ 亮面补集轮廓（inner）都做提案，去重后按面积取前 N。
 
-        `deadline`（perf_counter 时刻）是单帧搜索的时间上限：**只决定"还找不找"**，
-        不放松任何一道门；已经找到的候选照常往下验证。板上每条轮廓要两次图像库调用
-        （boundingRect + contourArea），几百条轮廓就是几百毫秒——这一层是掉锁帧尖峰的
-        主要来源，所以预算从最贵的地方开始扣。
+        ★ 这一层**不按时间截断**：`findContours` 的检索顺序是空间顺序，砍尾巴等于每帧
+        都从左上角开始砍掉后半幅，下一帧还是同一刀——目标可能永远轮不到，那是识别退化。
+        单帧预算只作用在它后面（候选验证、第二档阈值）。这一层真正的贵点是每条轮廓两次
+        图像库调用（boundingRect + contourArea），要提速应改这里，但要单独一轮、单独验。
         """
         min_area = max(self.min_contour_area, mask.size * self.min_area_ratio)
         max_area = mask.size * self.max_area_ratio
@@ -2568,19 +2569,13 @@ class RectangleCenterDetector:
             if limit is not None:
                 contours = contours[:limit]
             eligible = []
-            cut = False
             for contour in contours:
-                if deadline is not None and time.perf_counter() > deadline:
-                    cut = True
-                    break
                 _x, _y, bw, bh = cv2.boundingRect(contour)
                 if min(bw, bh) < self.min_quad_side or bw * bh < min_area:
                     continue
                 area = abs(float(cv2.contourArea(contour)))
                 if min_area <= area <= max_area:
                     eligible.append((area, contour))
-            if cut:
-                self._truncated = True
             # 取面积最大的若干个再做多边形逼近：检索顺序是空间顺序，不是面积顺序。
             for area, contour in sorted(eligible, key=lambda item: item[0], reverse=True)[:self.max_candidates]:
                 perimeter = cv2.arcLength(contour, True)
@@ -2594,8 +2589,6 @@ class RectangleCenterDetector:
                 if not self._valid_quad(q, mask.shape, allow_border=True):
                     continue
                 candidates.append((q, kind, area))
-            if cut:
-                break          # 预算用完：另一类轮廓也不再扫，免得这一帧更久
         # 闭合洞与亮面补集常常描述同一条边，留一个表示即可，避免重复验证。
         unique = []
         for candidate in sorted(candidates, key=lambda item: item[2], reverse=True):
@@ -2609,9 +2602,10 @@ class RectangleCenterDetector:
     def _scan(self, gray, roi=None):
         """在 roi（或整幅）里做一次"降采样 → 阈值 → 提案 → 验证 → 精修"。
 
-        单帧时间预算（`SEARCH_BUDGET_MS`）只约束"这一帧还继续找不找"：到点就收手并记
-        `truncated`，绝不放宽带宽/亮度/覆盖率/形状门。回帧的搜索本来就是"找到就返回"，
-        所以截断只影响那些本来就要跑很久的坏帧；真目标通常按面积排在最前面，先被验到。
+        单帧时间预算（`SEARCH_BUDGET_MS`）只约束"这一帧还继续验不验"：到点就收手并记
+        `truncated`，绝不放宽带宽/亮度/覆盖率/形状门。**提案阶段（轮廓遍历）不截断**，
+        所以候选集与不加预算时完全一致；被截掉的只是尾部候选的"体检"。
+        真目标通常按面积排在最前面，早就验完了。
         """
         deadline = None
         if self._budget_ms > 0:
@@ -2656,7 +2650,7 @@ class RectangleCenterDetector:
             self._search_count += 1
             if self.keep_stages:
                 self.last_stages = dict(binary=mask)
-            proposals = self._candidate_quads(mask, deadline)
+            proposals = self._candidate_quads(mask)
             self._proposals += len(proposals)
             self._timing["prep"] += (time.perf_counter() - started) * 1000.0
             for q, kind, _area in proposals:

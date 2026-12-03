@@ -38,7 +38,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.2.3-2026-12-03"
+BUILD_ID = "2.2.4-2026-12-03"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -313,13 +313,13 @@ class RectangleCenterDetector:
             return None
         return refined if self._valid_quad(refined, gray.shape) else None
 
-    def _candidate_quads(self, mask, deadline=None):
+    def _candidate_quads(self, mask):
         """暗块外轮廓（outer）+ 亮面补集轮廓（inner）都做提案，去重后按面积取前 N。
 
-        `deadline`（perf_counter 时刻）是单帧搜索的时间上限：**只决定"还找不找"**，
-        不放松任何一道门；已经找到的候选照常往下验证。板上每条轮廓要两次图像库调用
-        （boundingRect + contourArea），几百条轮廓就是几百毫秒——这一层是掉锁帧尖峰的
-        主要来源，所以预算从最贵的地方开始扣。
+        ★ 这一层**不按时间截断**：`findContours` 的检索顺序是空间顺序，砍尾巴等于每帧
+        都从左上角开始砍掉后半幅，下一帧还是同一刀——目标可能永远轮不到，那是识别退化。
+        单帧预算只作用在它后面（候选验证、第二档阈值）。这一层真正的贵点是每条轮廓两次
+        图像库调用（boundingRect + contourArea），要提速应改这里，但要单独一轮、单独验。
         """
         min_area = max(self.min_contour_area, mask.size * self.min_area_ratio)
         max_area = mask.size * self.max_area_ratio
@@ -329,19 +329,13 @@ class RectangleCenterDetector:
             if limit is not None:
                 contours = contours[:limit]
             eligible = []
-            cut = False
             for contour in contours:
-                if deadline is not None and time.perf_counter() > deadline:
-                    cut = True
-                    break
                 _x, _y, bw, bh = cv2.boundingRect(contour)
                 if min(bw, bh) < self.min_quad_side or bw * bh < min_area:
                     continue
                 area = abs(float(cv2.contourArea(contour)))
                 if min_area <= area <= max_area:
                     eligible.append((area, contour))
-            if cut:
-                self._truncated = True
             # 取面积最大的若干个再做多边形逼近：检索顺序是空间顺序，不是面积顺序。
             for area, contour in sorted(eligible, key=lambda item: item[0], reverse=True)[:self.max_candidates]:
                 perimeter = cv2.arcLength(contour, True)
@@ -355,8 +349,6 @@ class RectangleCenterDetector:
                 if not self._valid_quad(q, mask.shape, allow_border=True):
                     continue
                 candidates.append((q, kind, area))
-            if cut:
-                break          # 预算用完：另一类轮廓也不再扫，免得这一帧更久
         # 闭合洞与亮面补集常常描述同一条边，留一个表示即可，避免重复验证。
         unique = []
         for candidate in sorted(candidates, key=lambda item: item[2], reverse=True):
@@ -370,9 +362,10 @@ class RectangleCenterDetector:
     def _scan(self, gray, roi=None):
         """在 roi（或整幅）里做一次"降采样 → 阈值 → 提案 → 验证 → 精修"。
 
-        单帧时间预算（`SEARCH_BUDGET_MS`）只约束"这一帧还继续找不找"：到点就收手并记
-        `truncated`，绝不放宽带宽/亮度/覆盖率/形状门。回帧的搜索本来就是"找到就返回"，
-        所以截断只影响那些本来就要跑很久的坏帧；真目标通常按面积排在最前面，先被验到。
+        单帧时间预算（`SEARCH_BUDGET_MS`）只约束"这一帧还继续验不验"：到点就收手并记
+        `truncated`，绝不放宽带宽/亮度/覆盖率/形状门。**提案阶段（轮廓遍历）不截断**，
+        所以候选集与不加预算时完全一致；被截掉的只是尾部候选的"体检"。
+        真目标通常按面积排在最前面，早就验完了。
         """
         deadline = None
         if self._budget_ms > 0:
@@ -417,7 +410,7 @@ class RectangleCenterDetector:
             self._search_count += 1
             if self.keep_stages:
                 self.last_stages = dict(binary=mask)
-            proposals = self._candidate_quads(mask, deadline)
+            proposals = self._candidate_quads(mask)
             self._proposals += len(proposals)
             self._timing["prep"] += (time.perf_counter() - started) * 1000.0
             for q, kind, _area in proposals:
