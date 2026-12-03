@@ -10,15 +10,15 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-03 18:16:41
+生成时间：2026-12-03 18:18:09
     config.py                    sha1=47a12825eb85
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=7b8df44fb443
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=a4578a955777
-    vision/logic.py              sha1=a4bbc7618fc9
+    vision/logic.py              sha1=aa5b1bc768af
     vision/maixvision_stream.py  sha1=c30d784f26a0
-    vision/output.py             sha1=41a471120857
+    vision/output.py             sha1=e5a3bd7d722f
     vision/poll.py               sha1=992056fd530e
     vision/zdt.py                sha1=e50382172f2d
 """
@@ -26,7 +26,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': '47a12825eb85a9c9894e09ee3fe7778bfbb09f59', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': '41a4711208577c58ab0b547654e2e1d256d3e5f8', 'vision/logic.py': 'a4bbc7618fc988eb67ebb18758424ffafdbfe8b6', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': '47a12825eb85a9c9894e09ee3fe7778bfbb09f59', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': 'e5a3bd7d722fa3959099e9c32a2aa470090ed955', 'vision/logic.py': 'aa5b1bc768af93a20f9e393def19bb8a0a9a239e', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -1834,14 +1834,20 @@ class Preview:
         return True
 
     def _take_frame(self, shape):
-        """取一张灰度帧缓冲（池上限 2）；池空且已分配满返回 None（调用方按丢帧处理）。"""
+        """取一张灰度帧缓冲（池上限 2）；池空且已分配满返回 None（调用方按丢帧处理）。
+
+        只有采集线程会取、也只有它还池；显示线程只做还池（append）。仍然与 `_release`
+        共用同一把条件锁，把"池子计数"这件事收在一个临界区里——这类竞态一旦漏掉，
+        表现是"画面莫名少一块"或"预览越跑越慢"，比崩溃更难查。
+        """
         need = (int(shape[0]), int(shape[1]))
-        for i in range(len(self._free) - 1, -1, -1):
-            if self._free[i].shape[:2] == need:
-                return self._free.pop(i)
-        if self._pool >= 2:
-            return None
-        self._pool += 1
+        with self._cond:
+            for i in range(len(self._free) - 1, -1, -1):
+                if self._free[i].shape[:2] == need:
+                    return self._free.pop(i)
+            if self._pool >= 2:
+                return None
+            self._pool += 1
         return np.empty(need, np.uint8)
 
     def _canvas_for(self):
@@ -2271,7 +2277,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.2.2-2026-12-03"
+BUILD_ID = "2.2.3-2026-12-03"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0

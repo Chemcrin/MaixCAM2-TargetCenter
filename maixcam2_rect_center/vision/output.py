@@ -433,14 +433,20 @@ class Preview:
         return True
 
     def _take_frame(self, shape):
-        """取一张灰度帧缓冲（池上限 2）；池空且已分配满返回 None（调用方按丢帧处理）。"""
+        """取一张灰度帧缓冲（池上限 2）；池空且已分配满返回 None（调用方按丢帧处理）。
+
+        只有采集线程会取、也只有它还池；显示线程只做还池（append）。仍然与 `_release`
+        共用同一把条件锁，把"池子计数"这件事收在一个临界区里——这类竞态一旦漏掉，
+        表现是"画面莫名少一块"或"预览越跑越慢"，比崩溃更难查。
+        """
         need = (int(shape[0]), int(shape[1]))
-        for i in range(len(self._free) - 1, -1, -1):
-            if self._free[i].shape[:2] == need:
-                return self._free.pop(i)
-        if self._pool >= 2:
-            return None
-        self._pool += 1
+        with self._cond:
+            for i in range(len(self._free) - 1, -1, -1):
+                if self._free[i].shape[:2] == need:
+                    return self._free.pop(i)
+            if self._pool >= 2:
+                return None
+            self._pool += 1
         return np.empty(need, np.uint8)
 
     def _canvas_for(self):
