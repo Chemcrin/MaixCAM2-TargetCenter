@@ -38,7 +38,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.2.0-2026-12-03"
+BUILD_ID = "2.2.1-2026-12-03"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -150,6 +150,10 @@ class RectangleCenterDetector:
         self._sample_t = np.linspace(0.12, 0.88, max(6, self.edge_samples), dtype=np.float32)
         self._profile_cache = {}
         self._offset_cache = {}
+        # 上一帧胜出的"纸面横放/竖放"物理解释：跟踪态先试它，通过就不再试另一种。
+        self._layout = None
+        self._layout_kept = 0     # 命中上帧解释（少做一次体检）的次数，排障用
+        self._profiles = 0        # 本帧真正做过的带宽体检次数（= 单应 + 采样次数）
         self.last_stages = {}
         self.last = None
         self.reset()
@@ -158,6 +162,7 @@ class RectangleCenterDetector:
         """清空跟踪与平滑状态。换靶/重开一题/独立图片之间必须调用。"""
         self._track = None
         self._smooth = None
+        self._layout = None
         self._frame = 0
         self._search_count = 0
         self._threshold_count = 0
@@ -201,6 +206,7 @@ class RectangleCenterDetector:
         if (mapped[..., 0].min() < 0 or mapped[..., 1].min() < 0 or
                 mapped[..., 0].max() >= gw - 1 or mapped[..., 1].max() >= gh - 1):
             return None
+        self._profiles += 1
         values = sample_points(gray, mapped).astype(np.float32)
         # 暗带两点取最大值：显示器窄边框的第二点可能已经跨进亮屏，取大值即判它不达标。
         dark = np.maximum(values[:, :, 0], values[:, :, 1])
@@ -217,7 +223,13 @@ class RectangleCenterDetector:
                     min_contrast=float(contrast.min()))
 
     def _verify(self, gray, q, kind):
-        """把提案四边形当作物理解释一遍：带宽、亮度、覆盖率、内外框都自洽才算通过。"""
+        """把提案四边形当作物理解释一遍：带宽、亮度、覆盖率、内外框都自洽才算通过。
+
+        纸面横放/竖放两种解释都要试——强透视会让图像边长次序反转。但**上帧胜出的那种
+        先试，通过就不再试另一种**：跟踪态绝大多数帧的物理解释不变，省掉一次单应 +
+        带宽采样（板上约 9ms，占跟踪帧成本的 1/4）。判据本体一个都没动：仍是同一套
+        带宽/亮度/覆盖率门，只是不再对同一条边做第二遍体检。
+        """
         q = order_quad(q)
         if not self._valid_quad(q, gray.shape):
             return None
@@ -226,7 +238,11 @@ class RectangleCenterDetector:
         if not (self.aspect_min <= _aspect_py(q) <= self.aspect_max):
             return None
         best = None
-        for width, height in self._physical_layouts(q):
+        layouts = self._physical_layouts(q)
+        cached = self._layout
+        if cached is not None and cached in layouts:
+            layouts = (cached,) + tuple(item for item in layouts if item != cached)
+        for width, height in layouts:
             evidence = self._profile(gray, q, kind, width, height)
             if evidence is None:
                 continue
@@ -241,6 +257,11 @@ class RectangleCenterDetector:
                         min_contrast=evidence["min_contrast"], coverage=evidence["coverage"])
             if best is None or item["score"] > best["score"]:
                 best = item
+            if (width, height) == cached:
+                self._layout_kept += 1
+                break                    # 与上帧同一解释且已通过 -> 另一种不必再试
+        if best is not None:
+            self._layout = (best["width_mm"], best["height_mm"])
         return best
 
     def _refine(self, gray, q, kind, radius):
@@ -405,6 +426,7 @@ class RectangleCenterDetector:
         g = to_gray_frame(gray)
         self._frame += 1
         self._search_count = self._threshold_count = self._proposals = 0
+        self._profiles = 0
         self._timing = dict(prep=0.0, comp=0.0, quad=0.0)
         candidate, search_mode = None, None
         if self._track is not None and g.size:
@@ -452,7 +474,8 @@ class RectangleCenterDetector:
                               self._smooth[1] + alpha * (raw[1] - self._smooth[1]))
                 self._smooth = smooth
                 result = self._make_result(candidate, raw, smooth, search_mode)
-        result.update(masks=1, proposals=self._proposals, search_count=self._search_count,
+        result.update(masks=1, proposals=self._proposals, verifies=self._profiles,
+                      search_count=self._search_count,
                       threshold=self._threshold_count, reject=dict(proposals=self._proposals),
                       t_ms=dict(self._timing), build=BUILD_ID)
         self.last = finish_result(result, ts,

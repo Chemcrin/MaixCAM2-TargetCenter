@@ -14,7 +14,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from target_api import CenterTracker, detect_black_frame       # noqa: E402
+from target_api import CenterTracker, detect_black_frame, load_config   # noqa: E402
 from vision.algo import deviation, quad_diagonal_center        # noqa: E402
 
 FAILS = []
@@ -170,6 +170,35 @@ def main():
     check("位置稳定（漂移 < 1px）", drift < 1.0, "drift=%.3fpx" % drift)
     check("第二帧起走跟踪态", hits[-1].get("search_mode") == "track", str(hits[-1].get("search_mode")))
     check("reset 后仍可检出", bool(tracker.reset().track(frame).valid))
+
+    print("[smoke] 5b. 跟踪态带宽体检只做一次，几何仍与\"两种解释全试\"一致")
+    # 跟踪态先试上帧胜出的\"纸面横放/竖放\"解释，通过就不再试另一种（板上省一次单应+采样）。
+    # 这条用例守两件事：真的只做了一次；做一次选中的解释与\"两种全试取最高分\"几何等价。
+    from vision.logic import RectangleCenterDetector
+    cfg = load_config()
+    worst, single_hits = 0.0, 0
+    for deg in (0.0, 10.0, 20.0, 30.0, 45.0):
+        frame = draw_frame(320, 240, 240, 170, angle=deg)
+        tracker = CenterTracker()
+        res = None
+        for _ in range(3):
+            res = tracker.track(frame)
+        if not res.valid:
+            check("%g° 跟踪有效" % deg, False, repr(res))
+            continue
+        det = tracker.detector
+        quad, kind = res["detected_quad"], det._track["kind"]
+        warm = det._verify(frame, quad, kind)                          # 缓存命中：只试上帧解释
+        cold = RectangleCenterDetector(cfg)._verify(frame, quad, kind)  # 无缓存：两种都试
+        if warm is None or cold is None:
+            check("%g° 复核有效" % deg, False, "%s / %s" % (warm is not None, cold is not None))
+            continue
+        cw = quad_diagonal_center(warm["inner_quad"])
+        cc = quad_diagonal_center(cold["inner_quad"])
+        worst = max(worst, abs(cw[0] - cc[0]), abs(cw[1] - cc[1]))
+        single_hits += 1 if res.get("verifies") == 1 else 0
+    check("冷/热两种解释的中心差 < 0.2px", worst < 0.2, "worst=%.3fpx" % worst)
+    check("跟踪帧确实只做了一次体检（verifies==1）", single_hits >= 4, "hits=%d" % single_hits)
 
     print("[smoke] %s（失败 %d 项）" % ("PASS" if not FAILS else "FAIL", len(FAILS)))
     return 1 if FAILS else 0
