@@ -10,15 +10,15 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-03 18:47:12
-    config.py                    sha1=6146876626c9
+生成时间：2026-12-03 18:47:43
+    config.py                    sha1=ed79ef32534e
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=7b8df44fb443
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=a4578a955777
-    vision/logic.py              sha1=9022a5abf1cf
+    vision/logic.py              sha1=a8c3fff4432c
     vision/maixvision_stream.py  sha1=c30d784f26a0
-    vision/output.py             sha1=b3c3ee9fc4be
+    vision/output.py             sha1=313b25edbe8d
     vision/poll.py               sha1=992056fd530e
     vision/zdt.py                sha1=e50382172f2d
 """
@@ -26,7 +26,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': '6146876626c9f978c1a034196af5007a62492340', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': 'b3c3ee9fc4be6634372221c10cf23ffd60164d9d', 'vision/logic.py': '9022a5abf1cf8e5cc0f87e2fa5438eeb76ba83ec', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': 'ed79ef32534e38ba8f24ca9bf62744f24309f94d', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': '313b25edbe8da480697c424be8d5a055c5943e3d', 'vision/logic.py': 'a8c3fff4432ccfce13b6139d5853f63234bb8bb1', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -59,7 +59,8 @@ class Config:
     SHOW_STREAM = True
     # 0 = 用屏幕原始宽度（推荐）：640×480 画布与相机同尺寸，驱动层不再缩放
     SHOW_WIDTH = 0
-    SHOW_FPS = 30
+    SHOW_FPS = 30            # 显示节拍的**上限**；实际节拍会按绘制成本自适应下调
+    SHOW_MIN_FPS = 15        # 自适应降频的下限（显示内容不降级，只降刷新率）
     SHOW_JPEG_QUALITY = 70
     # 子进程图传的投递宽度（0 = 原样投 640×480）。240 时编码/网络量约为原样 1/6，
     # 但画面细节（胶带边、同心圆）会被压掉，看判据时容易误判；默认投 480 兼顾清晰与带宽，
@@ -1457,6 +1458,10 @@ __all__ = ["draw_result", "draw_laser_overlay", "PANEL_H", "display_result",
            "cmd_enable", "cmd_position", "cmd_stop_now", "frame_status",
            "estimate_move_seconds", "StepperLink", "stop_motion", "apply_commands"]
 
+# 显示线程的 CPU 预算：显示节拍周期不短于 SHOW_DUTY x 单帧绘制耗时（≈ 占用不超过半个核）。
+# 画得贵就自动刷稀（下限 config.SHOW_MIN_FPS），画得便宜就提速回 config.SHOW_FPS。
+SHOW_DUTY = 2.0
+
 # ------------------------------------------------------------------ 激光面板样式
 _PANEL_BG = (32, 32, 32)
 PANEL_LINE = 18
@@ -1772,7 +1777,10 @@ class Preview:
         self.fps = 0.0
         self.low1 = 0.0
         self.rate = FrameRate()                 # 显示帧率（disp 口径，与识别帧率分开）
-        self._period = 1.0 / max(1, int(getattr(cfg, "SHOW_FPS", 15)))   # 显示节拍周期
+        self._period = 1.0 / max(1, int(getattr(cfg, "SHOW_FPS", 15)))   # 显示节拍周期（上限）
+        # 自适应降频：下限周期（不会比 SHOW_MIN_FPS 更慢，也不会比 SHOW_FPS 更快）
+        self._min_period = max(self._period, 1.0 / max(1, int(getattr(cfg, "SHOW_MIN_FPS", 15))))
+        self._paint_ewma = 0.0                  # 单帧标注绘制的滑动平均（ms），显示线程写、采集线程读
         self._t_show = -1e9                     # 下一次该画的时刻（固定时间轴）
         self._show_times = []                   # 本日志窗口内的 show() 耗时样本（ms）
         self._show_max = 0.0
@@ -1813,10 +1821,11 @@ class Preview:
             if hasattr(display, "set_trans_image_quality"):
                 display.set_trans_image_quality(int(getattr(cfg, "SHOW_JPEG_QUALITY", 70)))
             self.enabled = True
-            print("[preview] mode=%s screen=%dx%d canvas=%dx%d show_fps=%d stream=%s"
+            print("[preview] mode=%s screen=%dx%d canvas=%dx%d show_fps=%d~%d stream=%s"
                   % ("display-thread" if self.async_show else "sync-inprocess",
                      self.width, self.height, self.render_width, self.render_height,
-                     int(getattr(cfg, "SHOW_FPS", 30)), "on" if self.stream_on else "off"))
+                     int(getattr(cfg, "SHOW_MIN_FPS", 15)), int(getattr(cfg, "SHOW_FPS", 30)),
+                     "on" if self.stream_on else "off"))
             # ★ 开机探针：立刻量一次 show() 真实耗时。本地屏典型 1~5ms；若命中 MaixCDK 的
             #   "MaixVision 图传未就绪"分支，send_image() 会在 C++ 里**忙等 500ms 并空转 CPU**
             #   （见 MaixCDK components/vision/src/maix_image_trans.cpp），表现为 show 恒定
@@ -1857,12 +1866,25 @@ class Preview:
                 self.dropped += 1
                 return False
         # ★ 固定时间轴：节拍由"上次预期时刻 + 周期"推进，不随某次绘制/上屏变慢而后拖。
+        period = self._period_now()
         if self._t_show < 0:
-            self._t_show = now + self._period
+            self._t_show = now + period
         else:
-            skipped = max(1, int((now - self._t_show) / self._period) + 1)
-            self._t_show += skipped * self._period
+            skipped = max(1, int((now - self._t_show) / period) + 1)
+            self._t_show += skipped * period
         return True
+
+    def _period_now(self):
+        """当前显示节拍周期：画得越贵越稀，但夹在 [SHOW_FPS 上限, SHOW_MIN_FPS 下限] 之间。
+
+        为什么要它：显示线程与识别线程抢的是同一个解释器。绘制一旦变贵（板上实测
+        paint 从 26.7ms 涨到 73.5ms），仍按 30fps 排节拍就等于让它吃满一个核，
+        识别被挤到 3fps——而画面 15fps 与 30fps 对操作者几乎没有区别。
+        """
+        if self._paint_ewma <= 0:
+            return self._period
+        target = SHOW_DUTY * self._paint_ewma / 1000.0
+        return min(max(self._period, target), self._min_period)
 
     def _take_frame(self, shape):
         """取一张灰度帧缓冲（池上限 2）；池空且已分配满返回 None（调用方按丢帧处理）。
@@ -1998,6 +2020,8 @@ class Preview:
             self._paint_times.append(ms)
             if ms > self._paint_max:
                 self._paint_max = ms
+        # 一阶滑动平均：单帧抖动不该让节拍跳来跳去
+        self._paint_ewma = ms if self._paint_ewma <= 0 else (0.8 * self._paint_ewma + 0.2 * ms)
         return canvas
 
     def _degrade(self, exc):
@@ -2315,7 +2339,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.3.1-2026-12-03"
+BUILD_ID = "2.3.2-2026-12-03"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0

@@ -48,6 +48,10 @@ __all__ = ["draw_result", "draw_laser_overlay", "PANEL_H", "display_result",
            "cmd_enable", "cmd_position", "cmd_stop_now", "frame_status",
            "estimate_move_seconds", "StepperLink", "stop_motion", "apply_commands"]
 
+# 显示线程的 CPU 预算：显示节拍周期不短于 SHOW_DUTY x 单帧绘制耗时（≈ 占用不超过半个核）。
+# 画得贵就自动刷稀（下限 config.SHOW_MIN_FPS），画得便宜就提速回 config.SHOW_FPS。
+SHOW_DUTY = 2.0
+
 # ------------------------------------------------------------------ 激光面板样式
 _PANEL_BG = (32, 32, 32)
 PANEL_LINE = 18
@@ -363,7 +367,10 @@ class Preview:
         self.fps = 0.0
         self.low1 = 0.0
         self.rate = FrameRate()                 # 显示帧率（disp 口径，与识别帧率分开）
-        self._period = 1.0 / max(1, int(getattr(cfg, "SHOW_FPS", 15)))   # 显示节拍周期
+        self._period = 1.0 / max(1, int(getattr(cfg, "SHOW_FPS", 15)))   # 显示节拍周期（上限）
+        # 自适应降频：下限周期（不会比 SHOW_MIN_FPS 更慢，也不会比 SHOW_FPS 更快）
+        self._min_period = max(self._period, 1.0 / max(1, int(getattr(cfg, "SHOW_MIN_FPS", 15))))
+        self._paint_ewma = 0.0                  # 单帧标注绘制的滑动平均（ms），显示线程写、采集线程读
         self._t_show = -1e9                     # 下一次该画的时刻（固定时间轴）
         self._show_times = []                   # 本日志窗口内的 show() 耗时样本（ms）
         self._show_max = 0.0
@@ -404,10 +411,11 @@ class Preview:
             if hasattr(display, "set_trans_image_quality"):
                 display.set_trans_image_quality(int(getattr(cfg, "SHOW_JPEG_QUALITY", 70)))
             self.enabled = True
-            print("[preview] mode=%s screen=%dx%d canvas=%dx%d show_fps=%d stream=%s"
+            print("[preview] mode=%s screen=%dx%d canvas=%dx%d show_fps=%d~%d stream=%s"
                   % ("display-thread" if self.async_show else "sync-inprocess",
                      self.width, self.height, self.render_width, self.render_height,
-                     int(getattr(cfg, "SHOW_FPS", 30)), "on" if self.stream_on else "off"))
+                     int(getattr(cfg, "SHOW_MIN_FPS", 15)), int(getattr(cfg, "SHOW_FPS", 30)),
+                     "on" if self.stream_on else "off"))
             # ★ 开机探针：立刻量一次 show() 真实耗时。本地屏典型 1~5ms；若命中 MaixCDK 的
             #   "MaixVision 图传未就绪"分支，send_image() 会在 C++ 里**忙等 500ms 并空转 CPU**
             #   （见 MaixCDK components/vision/src/maix_image_trans.cpp），表现为 show 恒定
@@ -448,12 +456,25 @@ class Preview:
                 self.dropped += 1
                 return False
         # ★ 固定时间轴：节拍由"上次预期时刻 + 周期"推进，不随某次绘制/上屏变慢而后拖。
+        period = self._period_now()
         if self._t_show < 0:
-            self._t_show = now + self._period
+            self._t_show = now + period
         else:
-            skipped = max(1, int((now - self._t_show) / self._period) + 1)
-            self._t_show += skipped * self._period
+            skipped = max(1, int((now - self._t_show) / period) + 1)
+            self._t_show += skipped * period
         return True
+
+    def _period_now(self):
+        """当前显示节拍周期：画得越贵越稀，但夹在 [SHOW_FPS 上限, SHOW_MIN_FPS 下限] 之间。
+
+        为什么要它：显示线程与识别线程抢的是同一个解释器。绘制一旦变贵（板上实测
+        paint 从 26.7ms 涨到 73.5ms），仍按 30fps 排节拍就等于让它吃满一个核，
+        识别被挤到 3fps——而画面 15fps 与 30fps 对操作者几乎没有区别。
+        """
+        if self._paint_ewma <= 0:
+            return self._period
+        target = SHOW_DUTY * self._paint_ewma / 1000.0
+        return min(max(self._period, target), self._min_period)
 
     def _take_frame(self, shape):
         """取一张灰度帧缓冲（池上限 2）；池空且已分配满返回 None（调用方按丢帧处理）。
@@ -589,6 +610,8 @@ class Preview:
             self._paint_times.append(ms)
             if ms > self._paint_max:
                 self._paint_max = ms
+        # 一阶滑动平均：单帧抖动不该让节拍跳来跳去
+        self._paint_ewma = ms if self._paint_ewma <= 0 else (0.8 * self._paint_ewma + 0.2 * ms)
         return canvas
 
     def _degrade(self, exc):

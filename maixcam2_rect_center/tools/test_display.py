@@ -194,6 +194,28 @@ def main():
     half_out = output.draw_result(noise, res6, 320, canvas=half)
     check("缩放后尺寸相符时同样就地画", half_out is half and half_out.shape == (240, 320, 3))
 
+    # ---------------------------------------------------------------- 7
+    print("[display] 7. 显示节拍自适应：画得贵就刷稀，夹在 SHOW_MIN_FPS..SHOW_FPS 之间")
+    adp = output.Preview(make_cfg())
+    base = 1.0 / 30.0
+    floor = 1.0 / 15.0
+    check("还没画过 → 用 SHOW_FPS 上限", abs(adp._period_now() - base) < 1e-9,
+          "%.4fs" % adp._period_now())
+    adp._paint_ewma = 8.0                      # 很便宜
+    check("画得便宜仍用上限", abs(adp._period_now() - base) < 1e-9, "%.4fs" % adp._period_now())
+    adp._paint_ewma = 26.0                     # 2 x 26 = 52ms，介于两者之间
+    check("26ms → 周期 52ms", abs(adp._period_now() - 0.052) < 1e-6, "%.4fs" % adp._period_now())
+    adp._paint_ewma = 200.0                    # 再贵也不低于 15fps
+    check("再贵也不低于 15fps", abs(adp._period_now() - floor) < 1e-6, "%.4fs" % adp._period_now())
+    # due() 用自适应周期：设成 200ms 后，接下来的节拍间隔应是 66ms 而不是 33ms
+    adp._paint_ewma = 200.0
+    t = 1000.0
+    adp.due(t)
+    t_next_ok = adp.due(t + 0.067)
+    check("节拍确实被拉长到下限", t_next_ok is True)
+    check("半个周期内不再出帧", adp.due(t + 0.068 + 0.033) is False)
+    adp.close()
+
     print("[display] %s（失败 %d 项）" % ("PASS" if not FAILS else "FAIL", len(FAILS)))
     return 1 if FAILS else 0
 
