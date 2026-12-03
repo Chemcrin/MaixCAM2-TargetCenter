@@ -38,7 +38,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.2.1-2026-12-03"
+BUILD_ID = "2.2.2-2026-12-03"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -154,6 +154,11 @@ class RectangleCenterDetector:
         self._layout = None
         self._layout_kept = 0     # 命中上帧解释（少做一次体检）的次数，排障用
         self._profiles = 0        # 本帧真正做过的带宽体检次数（= 单应 + 采样次数）
+        # 丢锁后重搜的调度状态：一帧最多一条重搜路径 + 单帧时间预算。
+        self._budget_ms = float(getattr(config, "SEARCH_BUDGET_MS", 150.0))
+        self._truncated = False   # 本帧是否因为预算提前收手（下一帧换另一种阈值优先试）
+        self._adaptive_first = False
+        self._mode_first = None   # 本帧先试的阈值档（otsu / adaptive），排障用
         self.last_stages = {}
         self.last = None
         self.reset()
@@ -308,9 +313,14 @@ class RectangleCenterDetector:
             return None
         return refined if self._valid_quad(refined, gray.shape) else None
 
-    def _candidate_quads(self, mask):
-        """暗块外轮廓（outer）+ 亮面补集轮廓（inner）都做提案，去重后按面积取前 N。"""
-        h, w = mask.shape
+    def _candidate_quads(self, mask, deadline=None):
+        """暗块外轮廓（outer）+ 亮面补集轮廓（inner）都做提案，去重后按面积取前 N。
+
+        `deadline`（perf_counter 时刻）是单帧搜索的时间上限：**只决定"还找不找"**，
+        不放松任何一道门；已经找到的候选照常往下验证。板上每条轮廓要两次图像库调用
+        （boundingRect + contourArea），几百条轮廓就是几百毫秒——这一层是掉锁帧尖峰的
+        主要来源，所以预算从最贵的地方开始扣。
+        """
         min_area = max(self.min_contour_area, mask.size * self.min_area_ratio)
         max_area = mask.size * self.max_area_ratio
         candidates = []
@@ -319,13 +329,19 @@ class RectangleCenterDetector:
             if limit is not None:
                 contours = contours[:limit]
             eligible = []
+            cut = False
             for contour in contours:
+                if deadline is not None and time.perf_counter() > deadline:
+                    cut = True
+                    break
                 _x, _y, bw, bh = cv2.boundingRect(contour)
                 if min(bw, bh) < self.min_quad_side or bw * bh < min_area:
                     continue
                 area = abs(float(cv2.contourArea(contour)))
                 if min_area <= area <= max_area:
                     eligible.append((area, contour))
+            if cut:
+                self._truncated = True
             # 取面积最大的若干个再做多边形逼近：检索顺序是空间顺序，不是面积顺序。
             for area, contour in sorted(eligible, key=lambda item: item[0], reverse=True)[:self.max_candidates]:
                 perimeter = cv2.arcLength(contour, True)
@@ -339,6 +355,8 @@ class RectangleCenterDetector:
                 if not self._valid_quad(q, mask.shape, allow_border=True):
                     continue
                 candidates.append((q, kind, area))
+            if cut:
+                break          # 预算用完：另一类轮廓也不再扫，免得这一帧更久
         # 闭合洞与亮面补集常常描述同一条边，留一个表示即可，避免重复验证。
         unique = []
         for candidate in sorted(candidates, key=lambda item: item[2], reverse=True):
@@ -350,7 +368,15 @@ class RectangleCenterDetector:
         return sorted(unique, key=lambda item: item[2], reverse=True)[:self.max_candidates]
 
     def _scan(self, gray, roi=None):
-        """在 roi（或整幅）里做一次"降采样 → 阈值 → 提案 → 验证 → 精修"。"""
+        """在 roi（或整幅）里做一次"降采样 → 阈值 → 提案 → 验证 → 精修"。
+
+        单帧时间预算（`SEARCH_BUDGET_MS`）只约束"这一帧还继续找不找"：到点就收手并记
+        `truncated`，绝不放宽带宽/亮度/覆盖率/形状门。回帧的搜索本来就是"找到就返回"，
+        所以截断只影响那些本来就要跑很久的坏帧；真目标通常按面积排在最前面，先被验到。
+        """
+        deadline = None
+        if self._budget_ms > 0:
+            deadline = time.perf_counter() + self._budget_ms / 1000.0
         x, y, w, h = roi if roi is not None else (0, 0, gray.shape[1], gray.shape[0])
         crop = gray[y:y + h, x:x + w]
         if crop.size == 0:
@@ -364,8 +390,20 @@ class RectangleCenterDetector:
         # 先全局 Otsu；本次扫描没有确认目标才退化到局部阈值。不做阈值扫描、不做全图 Hough。
         otsu, otsu_mask = cv2.threshold(small, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
         self._timing["prep"] += (time.perf_counter() - started) * 1000.0
-        for mode in ("otsu", "adaptive"):
+        # 上一帧没机会跑自适应阈值的话，这一帧先试它：预算不能把退路永久饿死。
+        modes = ("adaptive", "otsu") if self._adaptive_first else ("otsu", "adaptive")
+        self._adaptive_first = False
+        self._mode_first = modes[0]
+        ran_adaptive = False
+        has_adaptive = "adaptive" in modes
+        for mode in modes:
+            if deadline is not None and time.perf_counter() > deadline:
+                self._truncated = True
+                self._adaptive_first = has_adaptive and not ran_adaptive
+                break
             started = time.perf_counter()
+            if mode == "adaptive":
+                ran_adaptive = True
             if mode == "otsu":
                 mask = otsu_mask
                 threshold = int(otsu)
@@ -379,10 +417,14 @@ class RectangleCenterDetector:
             self._search_count += 1
             if self.keep_stages:
                 self.last_stages = dict(binary=mask)
-            proposals = self._candidate_quads(mask)
+            proposals = self._candidate_quads(mask, deadline)
             self._proposals += len(proposals)
             self._timing["prep"] += (time.perf_counter() - started) * 1000.0
             for q, kind, _area in proposals:
+                if deadline is not None and time.perf_counter() > deadline:
+                    self._truncated = True
+                    self._adaptive_first = has_adaptive and not ran_adaptive
+                    return None
                 q = q * xy_scale + origin
                 started = time.perf_counter()
                 verified = self._verify(gray, q, kind)
@@ -427,6 +469,8 @@ class RectangleCenterDetector:
         self._frame += 1
         self._search_count = self._threshold_count = self._proposals = 0
         self._profiles = 0
+        self._truncated = False
+        scanned = False          # 本帧已经跑过一条重搜路径（ROI 或全图），不再跑第二条
         self._timing = dict(prep=0.0, comp=0.0, quad=0.0)
         candidate, search_mode = None, None
         if self._track is not None and g.size:
@@ -443,12 +487,15 @@ class RectangleCenterDetector:
                 search_mode = "track"
             else:
                 # 预测 ROI 内重搜一次；同一帧内完成，不拿上一帧的角点冒充本帧测量。
+                # 掉锁那一帧最容易出尖峰：refine/verify/ROI/全图四份班排在同一帧里。
+                # 这里定死"一帧最多一条重搜路径"——ROI 扫过就不再全图。
                 roi = self._search_roi(g)
                 if roi is not None:
+                    scanned = True
                     candidate = self._scan(g, roi)
                     if candidate is not None:
                         search_mode = "roi_search"
-        if candidate is None and g.size:
+        if candidate is None and g.size and not scanned:
             candidate = self._scan(g)
             if candidate is not None:
                 search_mode = "full_search"
@@ -475,7 +522,7 @@ class RectangleCenterDetector:
                 self._smooth = smooth
                 result = self._make_result(candidate, raw, smooth, search_mode)
         result.update(masks=1, proposals=self._proposals, verifies=self._profiles,
-                      search_count=self._search_count,
+                      truncated=self._truncated, search_count=self._search_count,
                       threshold=self._threshold_count, reject=dict(proposals=self._proposals),
                       t_ms=dict(self._timing), build=BUILD_ID)
         self.last = finish_result(result, ts,

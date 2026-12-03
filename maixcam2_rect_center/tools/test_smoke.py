@@ -200,6 +200,41 @@ def main():
     check("冷/热两种解释的中心差 < 0.2px", worst < 0.2, "worst=%.3fpx" % worst)
     check("跟踪帧确实只做了一次体检（verifies==1）", single_hits >= 4, "hits=%d" % single_hits)
 
+    print("[smoke] 5c. 掉锁帧封顶：一帧最多一条重搜路径、预算只截断不放松、重捕获 <=5 帧")
+    target = draw_frame(320, 240, 240, 170)
+    blank = np.full((480, 640), 235, np.uint8)
+    tracker = CenterTracker()
+    for _ in range(3):
+        tracker.track(target)
+    det = tracker.detector
+    lost = tracker.track(blank)          # 跟踪失败：本帧最多跑一条重搜路径
+    check("掉锁帧 valid=False", not lost.valid, repr(lost))
+    check("一帧只扫一条重搜路径（<=2 个阈值档）", det._search_count <= 2,
+          "search_count=%d" % det._search_count)
+    again = tracker.track(blank)         # 锁已清：这一帧才允许全图
+    check("清锁后仍只扫一条路径", det._search_count <= 2,
+          "search_count=%d" % det._search_count)
+    hits = [tracker.track(target).valid for _ in range(5)]
+    check("重捕获 <=5 帧", any(hits), str(hits))
+    check("重捕获发生在第 1 帧", hits[0] is True, str(hits))
+
+    print("[smoke] 5d. 单帧搜索预算：超预算就收手，且不放宽判据")
+    crowded = np.full((480, 640), 225, np.uint8)
+    for gy in range(8, 400, 100):
+        for gx in range(8, 640, 100):
+            cv2.rectangle(crowded, (gx, gy), (gx + 90, gy + 90), 35, -1)
+    tight = detect_black_frame(crowded, cfg=load_config(SEARCH_BUDGET_MS=0.5))
+    check("紧预算被触发", bool(tight.get("truncated")), repr(tight))
+    normal = detect_black_frame(crowded, cfg=load_config(SEARCH_BUDGET_MS=150.0))
+    check("默认预算下不截断", not normal.get("truncated"), repr(normal))
+    check("两种预算都不误检", not tight.valid and not normal.valid)
+    probe = CenterTracker(load_config(SEARCH_BUDGET_MS=150.0))
+    probe.detector._adaptive_first = True
+    probe.track(target)
+    check("自适应阈值优先时确实先试 adaptive", probe.detector._mode_first == "adaptive",
+          str(probe.detector._mode_first))
+    check("跑完一帧后不再强制 adaptive 优先", probe.detector._adaptive_first is False)
+
     print("[smoke] %s（失败 %d 项）" % ("PASS" if not FAILS else "FAIL", len(FAILS)))
     return 1 if FAILS else 0
 

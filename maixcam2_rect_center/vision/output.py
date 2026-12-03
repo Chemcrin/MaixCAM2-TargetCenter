@@ -812,10 +812,11 @@ def perf_line(build_id, capture_fps, display_fps, display_low1, vision_fps,
              show_avg, show_p95, show_max, show_n, paint_avg,
              age_s * 1000, shown, drop_show, drop_vision)) + (
             " det_valid=%s det_stage=%s det_ms=%.1f det_masks=%d det_fail=%s det_props=%d det_band=%d"
-            " det_vfy=%d" %
+            " det_vfy=%d det_trunc=%d" %
             (det.get("valid", False), det.get("stage"), det.get("detector_ms", 0.),
              det.get("masks", 0), fail_tag, det.get("proposals", 0),
-             int((det.get("band") or {}).get("contrast") or 0), det.get("verifies", 0))) + split_tag
+             int((det.get("band") or {}).get("contrast") or 0), det.get("verifies", 0),
+             int(bool(det.get("truncated"))))) + split_tag
 
 def draw_preview(cfg, preview, gray, result, laser, age, fps, status, now, owned=False):
     """采集线程入口：**只投递**，标注/letterbox/show 全在显示线程（时间轴 C）。
