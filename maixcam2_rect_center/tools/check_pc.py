@@ -1,8 +1,10 @@
 """One-command PC checks for the v1.3.0 four-layer build.
 
-Covers packaging (check_app) and the single-file build (build_single), plus the
-synthetic-image smoke regression. Board-only behaviour (camera, display, UART)
-cannot run here; missing hardware stays explicit, never a fake pass.
+Covers packaging (check_app) and the single-file build (build_single), the
+synthetic-image smoke regression, and the display-thread regression (fake
+display; real threads, pools and failure paths). Board-only behaviour (camera,
+display hardware, UART) cannot run here; missing hardware stays explicit,
+never a fake pass.
 
     python -B tools/check_pc.py            # full gate
     python -B tools/check_pc.py --quick    # same set (kept for muscle memory)
@@ -19,6 +21,7 @@ CHECKS = (
     ['tools/build_single.py', '--check'],
     ['tools/build_single.py', '--smoke'],
     ['tools/test_smoke.py'],
+    ['tools/test_display.py'],
 )
 
 

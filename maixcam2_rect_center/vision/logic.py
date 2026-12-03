@@ -38,7 +38,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.0.0-2026-11-24"
+BUILD_ID = "2.2.0-2026-12-03"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -409,9 +409,14 @@ class RectangleCenterDetector:
         candidate, search_mode = None, None
         if self._track is not None and g.size:
             old_q, kind = self._track["detected_quad"], self._track["kind"]
+            # 跟踪态也要有分项计时：否则 [perf] 里 det_split 恒为 0，等于盲调。
+            t_stage = time.perf_counter()
             q = self._refine(g, old_q, kind, self.track_radius)
+            self._timing["quad"] += (time.perf_counter() - t_stage) * 1000.0
             if q is not None:
+                t_stage = time.perf_counter()
                 candidate = self._verify(g, q, kind)
+                self._timing["comp"] += (time.perf_counter() - t_stage) * 1000.0
             if candidate is not None:
                 search_mode = "track"
             else:
@@ -1254,8 +1259,11 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
         if preview.due(now):
             t_draw = clock.perf_counter()
             try:
-                draw_preview(cfg, preview, aligned_frame(snapshot, gray, result), result,
-                              laser, age, fps, snapshot['status'] if snapshot else 'waiting', now)
+                # 这里只投递（≤1ms）；标注/letterbox/show 都在显示线程，见 output.Preview。
+                view = aligned_frame(snapshot, gray, result)
+                draw_preview(cfg, preview, view, result, laser, age, fps,
+                             snapshot['status'] if snapshot else 'waiting', now,
+                             owned=view is not gray)
             except Exception as exc:
                 # 绘制/转换错误属于显示，绝不能升级成电机错误。
                 preview.enabled = False
@@ -1267,13 +1275,14 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
             capture_fps, _ = capture_rate.values(now)
             display_fps, low1 = preview.rate.values(now)
             avg, p95, worst, n = preview.take_show_stats()
+            paint_avg = preview.take_paint_stats()[0]
             mean = lambda values: float(np.mean(values)) if values else 0.
             loop_avg = mean(loop_times)
             detector_result = snapshot.get('detector_result', snapshot['result']) if snapshot else {}
             print(perf_line(build_id, capture_fps, display_fps, low1, fps, result,
                              mean(read_times), mean(draw_times), loop_avg, avg, p95, worst, n, age,
                              preview.shown, preview.dropped, worker.dropped,
-                             detector_result=detector_result))
+                             detector_result=detector_result, paint_avg=paint_avg))
             metrics = worker.metrics(now)
             print('[throughput] valid_fps=%.1f valid_low1=%.1f worker_p95=%.1fms' %
                   (metrics['valid_fps'], metrics['valid_low1'], metrics['worker_p95_ms']))

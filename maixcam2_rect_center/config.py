@@ -22,7 +22,11 @@ class Config:
     # 现场追帧率再临时降回 240。
     SHOW_STREAM_WIDTH = 480
     VISION_ASYNC = True      # 后台识别，忙时只保留最新帧，不积压旧图
-    SHOW_ASYNC = True        # 独立显示线程：show() 慢只掉预览帧，不拖识别/串口/闭环
+    SHOW_ASYNC = True        # 独立显示线程：标注绘制 + show() 都在里面，慢只掉预览帧
+    # 显示线程的失败策略（2026-11-30 显示线程整线程崩死、画面冻结的教训）：
+    # 绘制崩了先降级成"只显示原帧"，不再画框但画面继续；隔一阵再试一次标注。
+    SHOW_RETRY = 5           # show() 连续失败多少次才停用预览（偶发一次只丢那一帧）
+    SHOW_PAINT_RETRY = 150   # 标注绘制崩了以后隔多少帧再试（0 = 本会话不再试）
     RESULT_MAX_AGE_S = 0.40  # 以采图时刻计龄；过期结果不画框、不下发指令（30fps 下收紧窗口）
     OPENCV_THREADS = 1
     LOG_INTERVAL = 2.0

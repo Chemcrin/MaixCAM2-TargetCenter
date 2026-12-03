@@ -3,8 +3,9 @@
 四层之一，两类内容合成一文件：看得见的 + 会动的。
 
     画面  draw_result / draw_laser_overlay / display_result / aligned_frame
-          Preview（画布池 + 独立显示线程，show() 慢也只掉预览帧）
-          draw_preview（组帧 → 投递渲染）
+          Preview（独立显示线程：标注绘制 + letterbox + show() 都在线程里，
+                  采集线程只做一次投递；画得慢、show 慢都只掉预览帧）
+          draw_preview（采集线程入口：只投递"该画什么"，不做像素工作）
     云台  stop_motion / apply_commands（把逻辑层的决策真正下发）
           协议帧与双串口链路在 `vision/zdt.py`，本层再导出以兼容旧调用点
     日志  perf_line（[perf] 行拼装）
@@ -13,9 +14,17 @@
 
 1. **只接收值，不回查状态**：本层不 import 逻辑层，也不读 `aim.state`；
    故障判定由逻辑层做，本层只执行并如实返回成功/失败。
-2. **显示失败绝不升级**：任何绘制/转换异常只打日志并置 `Preview.enabled=False`，
-   不影响识别、串口与闭环。
+2. **显示失败绝不升级**：任何绘制/转换异常只打日志并降级（先退"只显示原帧"，
+   再退"停用预览"），不影响识别、串口与闭环；显示线程**永不因绘制异常退出**。
 3. **停机失败必须回报**：`stop_motion` 返回 False 表示停机没成功，调用方必须终止决策链。
+
+两条时序约束（都是板上实测换来的）：
+
+- **标注绘制不能记在采集线程里**：30fps 下 `draw_result` + 激光面板在板上要 20~30ms，
+  记在采集线程会把 40fps 的相机循环压到 30fps 出头，等于让**每一帧出生就老 8~10ms**。
+  这些像素只给人看，所以在显示线程里画。
+- **跨线程只传"自有缓冲"**：`image2cv(copy=False)` 借的相机缓冲会被下一次 `read()` 覆写，
+  所以投递时要么由调用方保证所有权（`owned=True`，识别结果槽里的帧），要么本层拷一份。
 
 依赖方向：本层 import 轮询层（FrameRate）与算法层（deviation）；顶层不 import maix，
 `StepperLink.__init__` 里才 import —— 所以能在 PC 上用假链路跑回归。
@@ -290,16 +299,25 @@ class TouchButtons:
 
 
 class Preview:
-    """标注画面 →（letterbox）画布 → `display.show()`，show 跑在独立线程。
+    """标注画面 →（letterbox）画布 → `display.show()`，**绘制与上屏都在独立线程**。
 
     ★ 线程模型（时间轴 C）
-        主循环（生产者）  `render(view, ...)` —— letterbox 后把画布塞进"待上屏槽"就返回；
-        显示线程（消费者） `_show_loop()`     —— 取最新画布 → `show()` → 画布还回池子。
-        画布池固定 2 张：显示线程占 1 张、主线程画 1 张；两张都被占用时 `due()` 直接返回 False
-        （丢帧，不排队、不等待）。因此 **show() 再慢也只表现为预览掉帧**，绝不拖慢主循环、
-        识别线程与云台闭环。`SHOW_ASYNC=False` 时退回主循环内同步 `show()`。
+        主循环（生产者）  `submit(...)` —— 只把"该画什么"塞进待画槽就返回（最多一次 memcpy）；
+        显示线程（消费者） `_show_loop()` —— 取最新作业 → 标注 + letterbox → `show()` → 缓冲还池。
+        帧缓冲池固定 2 张：显示线程占 1 张、主循环占 1 张；两张都被占用时 `due()` 直接返回
+        False（丢帧，不排队、不等待）。因此 **画得慢、show 慢都只表现为预览掉帧**，绝不拖慢
+        采集、识别线程与云台闭环。`SHOW_ASYNC=False` 时退回主循环内同步绘制 + show。
 
-    尺寸口径（`render()` 里同时出现，最易混淆）：
+    为什么标注也搬进显示线程：`draw_result` + 激光面板在板上约 20~30ms，原先算在采集线程里，
+    把 40fps 的相机循环压到 30fps 出头，等于让**每一帧都变老 8~10ms**；这些像素只给人看。
+    搬走以后采集线程只剩 `read()` + 投递，循环周期回到相机周期 25ms。
+
+    失败策略（2026-11-30 那次整线程崩死的教训）：
+        · 标注绘制抛异常 → 记一次、降级为"只显示原帧 + 状态条"，**线程继续跑**；
+          画面不再有框，但绝不冻结，也不会把故障伪装成"识别慢"；
+        · `show()` 偶发失败 → 记一次并继续下一帧；连续失败超过 `SHOW_RETRY` 次才停用预览。
+
+    尺寸口径（`_paint` 里同时出现，最易混淆）：
         · display.width/height  —— 物理屏幕尺寸
         · render_width/height   —— 实际送去 show() 的**画布**尺寸（SHOW_WIDTH 限制）
     默认 `SHOW_WIDTH=0` ⇒ 画布 == 屏幕：`show()` 不再缩放。相机 640×480 与
@@ -318,22 +336,29 @@ class Preview:
         self.render_width = self.render_height = 0
         self.enabled = False                    # 显示是否可用；任何一步失败都置 False 并停用
         self.shown = 0                          # 已成功 show() 的帧数（disp 口径）
-        self.dropped = 0                        # 因显示线程忙而未画的帧数（丢帧，不排队）
+        self.dropped = 0                        # 因显示线程忙而未投递的帧数（丢帧，不排队）
         self.fps = 0.0
         self.low1 = 0.0
         self.rate = FrameRate()                 # 显示帧率（disp 口径，与识别帧率分开）
         self._period = 1.0 / max(1, int(getattr(cfg, "SHOW_FPS", 15)))   # 显示节拍周期
         self._t_show = -1e9                     # 下一次该画的时刻（固定时间轴）
-        self._canvas = None                     # 同步模式的单张画布
         self._show_times = []                   # 本日志窗口内的 show() 耗时样本（ms）
         self._show_max = 0.0
+        self._paint_times = []                  # 本日志窗口内的**标注绘制**耗时（显示线程内测）
+        self._paint_max = 0.0
         self._slow_warned = False               # "显示侧慢"告警只打一次，避免每 2s 刷屏
         # ---- 显示线程状态 ----
         self.async_show = bool(getattr(cfg, "SHOW_ASYNC", True))
-        self._cond = threading.Condition()      # 保护 _free / _pending / _pool / _stop
-        self._free = []                         # 空闲画布池
-        self._pending = None                    # 待上屏画布（只留最新一张）
-        self._pool = 0                          # 已分配画布数（上限 2，由 due() 保证）
+        self._cond = threading.Condition()      # 保护下面的槽位/池/计数
+        self._free = []                         # 空闲灰度帧缓冲池（跨线程唯一共享的大缓冲）
+        self._pool = 0                          # 已分配帧缓冲数（上限 2，由 due() 保证）
+        self._pending = None                    # 待绘制作业（只留最新一个）
+        self._canvas = None                     # 画布：**只在绘制线程内使用**，不需加锁
+        self._annotate = True                   # 标注绘制失败后置 False，降级为只显示原帧
+        self._paint_errors = 0
+        self._paint_count = 0
+        self._degraded_at = -1                  # 降级发生在第几帧（用于隔一会儿再试一次标注）
+        self._show_errors = 0
         self._stop = False
         self.thread = None
         self.buttons = None
@@ -386,49 +411,99 @@ class Preview:
 
     # ------------------------------------------------------------------ 渲染
     def due(self, now):
-        """是否到了显示节拍**且**有画布可用；显示线程忙时返回 False（丢帧，绝不等待）。"""
-        if not self.enabled or float(now) < self._t_show:
-            return False
-        if not self.async_show:
-            return True
-        with self._cond:
-            if self._free or self._pool < 2:
-                return True
-        self.dropped += 1        # 节拍到了但两张画布都占用中 → 本帧不画（丢帧而非排队）
-        return False
+        """到显示节拍**且**有空帧缓冲 → True；节拍在这里推进，调用方随后必须 `submit()`。
 
-    def _take_canvas(self):
-        """取一张画布：同步模式复用固定那张；异步模式从池里取，池空则新分配（上限由 due 保证）。"""
-        need = (self.render_height, self.render_width)
-        if not self.async_show:
-            if self._canvas is None or self._canvas.shape[:2] != need:
-                self._canvas = np.empty((need[0], need[1], 3), np.uint8)
-            return self._canvas
-        with self._cond:
-            if self._free:
-                return self._free.pop()
-            if self._pool >= 2:
-                return None
-            self._pool += 1
-        return np.empty((need[0], need[1], 3), np.uint8)
-
-    def render(self, view, now, status=""):
-        """把标注后的 `view`（任意尺寸）letterbox 到画布、叠状态条，然后交给显示线程。"""
-        if not self.enabled:
-            return
+        显示线程忙（两张缓冲都占用）时返回 False：丢帧而不排队，绝不等待。
+        """
         now = float(now)
-        # ★ 固定时间轴限频：节拍由"上一次预期时刻 + 周期"推进，而不是"show 完成后再等一周期"。
-        #   好处：即使某次 show() 慢，也不会让后续节拍越拖越后；已经错过的节拍一次性跳过。
+        if not self.enabled or now < self._t_show:
+            return False
+        if self.async_show:
+            with self._cond:
+                free = bool(self._free) or self._pool < 2
+            if not free:
+                self.dropped += 1
+                return False
+        # ★ 固定时间轴：节拍由"上次预期时刻 + 周期"推进，不随某次绘制/上屏变慢而后拖。
         if self._t_show < 0:
             self._t_show = now + self._period
         else:
             skipped = max(1, int((now - self._t_show) / self._period) + 1)
             self._t_show += skipped * self._period
-        canvas = self._take_canvas()
-        if canvas is None:
-            self.dropped += 1
+        return True
+
+    def _take_frame(self, shape):
+        """取一张灰度帧缓冲（池上限 2）；池空且已分配满返回 None（调用方按丢帧处理）。"""
+        need = (int(shape[0]), int(shape[1]))
+        for i in range(len(self._free) - 1, -1, -1):
+            if self._free[i].shape[:2] == need:
+                return self._free.pop(i)
+        if self._pool >= 2:
+            return None
+        self._pool += 1
+        return np.empty(need, np.uint8)
+
+    def _canvas_for(self):
+        """画布只在绘制线程里用（同步模式就是主线程），所以单张复用即可，无需池。"""
+        need = (self.render_height, self.render_width)
+        if self._canvas is None or self._canvas.shape[:2] != need:
+            self._canvas = np.empty((need[0], need[1], 3), np.uint8)
+        return self._canvas
+
+    def submit(self, frame, result, laser, age, fps, status, now, owned=False, use_raw=False):
+        """采集线程入口：只投递"该画什么"，标注/缩放/上屏全在显示线程完成。
+
+        `frame` 是这一帧要画在底下的灰度图：`owned=True` 表示它归调用方所有
+        （识别结果槽里那份，本帧不会再被改写），可以直接借用；否则本层当场拷一份
+        ——`image2cv(copy=False)` 借的相机缓冲下一次 `read()` 就会被覆写。
+        作业里记的是"这块缓冲要不要还池"（pooled），与"谁拥有它"是两件事。
+        """
+        if not self.enabled:
             return
-        # ---- letterbox：等比缩放 + 居中，两侧留黑边，绝不拉伸（保持几何不变形）----
+        pooled = False
+        if self.async_show and not owned:
+            buf = self._take_frame(frame.shape)
+            if buf is None:
+                self.dropped += 1
+                return
+            np.copyto(buf, frame)                # 采集线程只付这一次 memcpy
+            frame, pooled = buf, True
+        job = (frame, pooled, result, laser, age, fps, status, float(now), use_raw)
+        if self.async_show:
+            self._publish(job)
+            return
+        keep = True                              # 同步模式：就在主循环里画 + 上屏
+        try:
+            canvas = self._paint(job)
+            keep = canvas is None or self._do_show(canvas)
+        finally:
+            self._release(job)
+        if not keep:
+            self.enabled = False
+
+    def _publish(self, job):
+        """投递一个"待绘制 + 上屏"作业；只留最新一个，旧的退回池（丢帧）。"""
+        with self._cond:
+            stopping = self._stop
+            if stopping:
+                stale = job
+            else:
+                stale, self._pending = self._pending, job
+                self._cond.notify()
+        if stale is not None:
+            if not stopping:
+                self.dropped += 1
+            self._release(stale)
+
+    def _release(self, job):
+        """把作业里的帧缓冲还池（`pooled=False` 的帧归调用方，不还）。"""
+        if not job[1]:
+            return
+        with self._cond:
+            self._free.append(job[0])
+
+    def _blit(self, view, canvas, status, now):
+        """等比缩放 + 居中（不拉伸），叠状态条与触摸按钮。"""
         vh, vw = view.shape[:2]
         rw, rh = self.render_width, self.render_height
         scale = min(rw / float(vw), rh / float(vh))         # 取两轴较小比例 → 完整装入
@@ -445,24 +520,53 @@ class Preview:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
         if self.buttons is not None:
             self.buttons.draw(canvas, now)
-        if self.async_show:
-            self._publish(canvas)                            # 投递即返回：show 交给显示线程
-        else:
-            self._do_show(canvas)
 
-    def _publish(self, canvas):
-        """把画布放进"待上屏槽"（只留最新一张）并唤醒显示线程；主循环不等它。"""
+    def _paint(self, job):
+        """显示线程里真正的绘制：标注 → letterbox → 画布。返回画布；异常交调用方降级。"""
+        frame, _pooled, result, laser, age, fps, status, now, use_raw = job
+        started = self._clock.perf_counter()
+        self._paint_count += 1
+        if not self._annotate:
+            # 每隔 SHOW_PAINT_RETRY 帧给标注一次机会：当初若是"某一帧数据怪"导致的崩溃，
+            # 这里能自己恢复；若是稳定的 bug，就再降级一次，只丢这一帧的标注。
+            retry = int(getattr(self.cfg, "SHOW_PAINT_RETRY", 0))
+            if retry > 0 and self._paint_count - self._degraded_at >= retry:
+                self._annotate = True
+        canvas = self._canvas_for()
+        if self._annotate:
+            view = draw_result(frame, result, self.render_width,
+                               top_offset=PANEL_H if laser else 0)
+            if laser is not None:
+                draw_laser_overlay(view, laser, result,
+                                   min(1., self.render_width / float(frame.shape[1])),
+                                   use_raw=use_raw)
+            # Keep the performance line above Preview's bottom status line.
+            cv2.putText(view, 'disp %.1f low1 %.1f det %.1f age %.0fms' %
+                        (self.fps, self.low1, fps, age * 1000),
+                        (8, view.shape[0]-30), cv2.FONT_HERSHEY_SIMPLEX, .40, (0, 255, 255), 1)
+        else:
+            # 降级：只贴原帧。灰度帧先转 BGR（画布是 3 通道）。
+            view = frame if frame.ndim == 3 else cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+        self._blit(view, canvas, status, now)
+        ms = (self._clock.perf_counter() - started) * 1000.0
         with self._cond:
-            if self._stop:
-                return
-            if self._pending is not None:
-                self._free.append(self._pending)             # 上一张还没上屏 → 退回池（丢帧）
-                self.dropped += 1
-            self._pending = canvas
-            self._cond.notify()
+            self._paint_times.append(ms)
+            if ms > self._paint_max:
+                self._paint_max = ms
+        return canvas
+
+    def _degrade(self, exc):
+        """标注绘制出错：降级为"只显示原帧"，线程继续。——画不出框也比画面冻结强。"""
+        self._paint_errors += 1
+        self._degraded_at = self._paint_count
+        if self._annotate:
+            self._annotate = False
+            print('[preview] 标注绘制失败，降级为只显示原帧（画面不冻结）: %s' % exc)
+        else:
+            print('[preview] 原帧上屏失败，丢掉本帧: %s' % exc)
 
     def _show_loop(self):
-        """显示线程主体：取最新画布 → show() → 画布还池。**慢也只慢自己**。"""
+        """显示线程主体：取最新作业 → 绘制 → show() → 缓冲还池。**慢也只慢自己**。"""
         try:
             from maix import image as maix_image
         except Exception as exc:
@@ -475,13 +579,24 @@ class Preview:
                     self._cond.wait(timeout=0.02)            # 20ms 轮询，保证 stop 能被及时看到
                 if self._stop:
                     return
-                canvas, self._pending = self._pending, None
+                job, self._pending = self._pending, None
+            if job is None:
+                continue
+            try:
+                canvas = self._paint(job)
+            except Exception as exc:
+                self._degrade(exc)
+                try:
+                    canvas = self._paint(job)                # 降级后重画（此时只贴原帧）
+                except Exception as exc2:
+                    print("[preview] 降级绘制也失败，丢掉本帧: %s" % exc2)
+                    canvas = None
+            finally:
+                self._release(job)
             if canvas is None:
                 continue
             if not self._do_show(canvas, maix_image):
-                return                                       # show 已失败并停用显示 → 线程退出
-            with self._cond:
-                self._free.append(canvas)
+                return                                       # 连续 show 失败 → 停用显示并退出
 
     def _probe_show(self):
         """开机量一次 show() 耗时，判定显示链路是否健康；返回毫秒（探针失败返回 -1）。
@@ -516,7 +631,12 @@ class Preview:
         print("[preview] show slow: p95=%.0fms；检查本地屏驱动和 SDK 的图传对象缓存。" % p95)
 
     def _do_show(self, canvas, maix_image=None):
-        """真正调用 display.show()，记耗时/帧率；失败即停用显示（不影响识别/闭环）。返回是否成功。"""
+        """真正调用 display.show()，记耗时/帧率。返回 True = 继续跑，False = 放弃显示。
+
+        偶发一次 show 失败**不停用显示**（一帧丢掉而已，画面下一帧就回来）；
+        连续失败超过 `SHOW_RETRY` 次才认定显示链路坏了并退出线程——这样"显示偶发故障"
+        不会伪装成"识别停摆"。失败只影响预览，不影响识别、串口与闭环。
+        """
         t0 = self._clock.perf_counter()
         try:
             if maix_image is None:
@@ -524,9 +644,17 @@ class Preview:
             # bgr=True：cv2 是 BGR 序；copy=True：交给显示的必须是独立缓冲。
             self.display.show(maix_image.cv2image(canvas, bgr=True, copy=True))
         except Exception as exc:
+            self._show_errors += 1
+            limit = int(getattr(self.cfg, "SHOW_RETRY", 5))
+            if self._show_errors <= limit:
+                print("[preview] show 失败第 %d/%d 次，继续重试: %s"
+                      % (self._show_errors, limit, exc))
+                return True
             self.enabled = False
-            print("[preview] show 失败，停用显示: %s" % exc)
+            print("[preview] show 连续失败 %d 次，停用显示（识别/闭环继续）: %s"
+                  % (self._show_errors, exc))
             return False
+        self._show_errors = 0
         ms = (self._clock.perf_counter() - t0) * 1000.0
         if self.stream_obj is not None:
             try:
@@ -554,6 +682,19 @@ class Preview:
             return 0.0, 0.0, worst, 0
         arr = np.asarray(times, dtype=np.float64)
         return float(arr.mean()), float(np.percentile(arr, 95)), worst, len(times)
+
+    def take_paint_stats(self):
+        """取走并清空本窗口的**标注绘制**耗时 → (avg, max, n)，单位 ms。
+
+        绘制已经不在采集线程里，所以这个数只能在这里读：它说明"采集线程的 draw 变小"
+        到底是搬走了、还是根本没人画。
+        """
+        with self._cond:
+            times, worst = self._paint_times, self._paint_max
+            self._paint_times, self._paint_max = [], 0.0
+        if not times:
+            return 0.0, worst, 0
+        return float(np.mean(times)), worst, len(times)
 
     def close(self):
         """先停显示线程（等它把当前一次 show 做完）再关 Display —— 顺序反了会并发操作显示。"""
@@ -646,8 +787,13 @@ def apply_commands(link, aim, commands, now, acc_track):
 def perf_line(build_id, capture_fps, display_fps, display_low1, vision_fps,
                result, read_avg, draw_avg, loop_avg,
                show_avg, show_p95, show_max, show_n,
-               age_s, shown, drop_show, drop_vision, detector_result=None):
-    """拼装 [perf] 行。三路 fps 是**不同**口径：眼睛看到的看 disp，识别吞吐看 detect_fps。"""
+               age_s, shown, drop_show, drop_vision, detector_result=None,
+               paint_avg=0.0):
+    """拼装 [perf] 行。三路 fps 是**不同**口径：眼睛看到的看 disp，识别吞吐看 detect_fps。
+
+    `draw` = 采集线程为显示付的时间（现在只剩一次投递）；`paint` = 显示线程里的标注绘制。
+    两者相加才是"画这一帧的总成本"——分开记才能证明它搬走了、而不是少画了。
+    """
     det = result if detector_result is None else detector_result
     fail_stage = det.get("fail_stage")
     fail_tag = "-" if not fail_stage else "%s/%s" % (fail_stage, det.get("fail_reason", "-"))
@@ -658,25 +804,23 @@ def perf_line(build_id, capture_fps, display_fps, display_low1, vision_fps,
             split.get("prep", 0.0), split.get("comp", 0.0), split.get("quad", 0.0))
     return ("[perf] %s capture=%.1f disp=%.1f low1=%.1f detect_fps=%.1f "
             "valid=%s stage=%s | read=%.1f draw=%.1f loop=%.1f ms | "
-            "show avg=%.1f p95=%.1f max=%.1fms n=%d | "
+            "show avg=%.1f p95=%.1f max=%.1fms n=%d paint=%.1f | "
             "age=%.0fms shown=%d drop(show)=%d drop(vision)=%d" %
             (build_id, capture_fps, display_fps, display_low1, vision_fps,
              result.get("valid", False), result.get("stage"),
              read_avg, draw_avg, loop_avg,
-             show_avg, show_p95, show_max, show_n,
+             show_avg, show_p95, show_max, show_n, paint_avg,
              age_s * 1000, shown, drop_show, drop_vision)) + (
             " det_valid=%s det_stage=%s det_ms=%.1f det_masks=%d det_fail=%s det_props=%d det_band=%d" %
             (det.get("valid", False), det.get("stage"), det.get("detector_ms", 0.),
              det.get("masks", 0), fail_tag, det.get("proposals", 0),
              int((det.get("band") or {}).get("contrast") or 0))) + split_tag
 
-def draw_preview(cfg, preview, gray, result, laser, age, fps, status, now):
-    view = draw_result(gray, result, preview.render_width, top_offset=PANEL_H if laser else 0)
-    if laser is not None:
-        draw_laser_overlay(view, laser, result,
-                           min(1., preview.render_width/float(gray.shape[1])),
-                           use_raw=cfg.AIM_USE_RAW)
-    # Keep the performance line above Preview's bottom status line.
-    cv2.putText(view, 'disp %.1f low1 %.1f det %.1f age %.0fms' % (preview.fps, preview.low1, fps, age*1000),
-                (8, view.shape[0]-30), cv2.FONT_HERSHEY_SIMPLEX, .40, (0, 255, 255), 1)
-    preview.render(view, now, status=status)
+def draw_preview(cfg, preview, gray, result, laser, age, fps, status, now, owned=False):
+    """采集线程入口：**只投递**，标注/letterbox/show 全在显示线程（时间轴 C）。
+
+    这里不再碰一个像素，所以 `[perf] draw=` 从 20~30ms 掉到一次投递（≤1ms）。
+    真正的绘制代价在 `[perf] paint=`（显示线程内测）。
+    """
+    preview.submit(gray, result, laser, age, fps, status, now,
+                   owned=owned, use_raw=cfg.AIM_USE_RAW)
