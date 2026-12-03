@@ -38,7 +38,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.2.4-2026-12-03"
+BUILD_ID = "2.3.0-2026-12-03"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -1298,7 +1298,21 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
     poller = FramePoller(cam, image, getattr(cfg, 'LENS_CORR', False),
                          getattr(cfg, 'LENS_STRENGTH', 1.5), clock)
     buttons = state.get('buttons')
+    # ★ 采集节拍：相机实际出帧率可能高于 CAMERA_FPS（实测 60fps），循环一旦不受限，
+    #   每一轮都会在 cam.read() 里阻塞等新帧，并把同样的拷贝/投递做满 60 次/秒。
+    #   这里按 CAPTURE_MAX_FPS 排节拍：睡够再去 read，帧一定已经就绪，read 不再阻塞。
+    #   `loop=` 从 sleep 之后开始计，量到的仍是"真正干活的时间"。
+    cap_fps = float(getattr(cfg, 'CAPTURE_MAX_FPS', 0) or 0)
+    interval = (1.0 / cap_fps) if cap_fps > 0 else 0.0
+    next_at = clock.perf_counter()
     while not app.need_exit():
+        if interval > 0:
+            now0 = clock.perf_counter()
+            if next_at > now0:
+                time.sleep(min(interval, next_at - now0))
+            else:
+                next_at = now0          # 落后了就重新对齐，不追帧
+            next_at += interval
         started = clock.perf_counter()
         if buttons is not None:
             action = buttons.poll(started)
@@ -1417,7 +1431,8 @@ def run():
               (BUILD_ID, cfg.SEARCH_WIDTH, cfg.BLACK_FRAME_MM, cfg.EDGE_SAMPLES,
                cfg.REFINE_RADIUS, cfg.TRACK_RADIUS, preview.render_width, cfg.SHOW_FPS))
         print('[preview] async=%s canvas=%dx%d' % (cfg.SHOW_ASYNC, preview.render_width, preview.render_height))
-        print('[vision] latest-frame worker=%s max_result_age=%.0fms' % (cfg.VISION_ASYNC, cfg.RESULT_MAX_AGE_S*1000))
+        print('[vision] latest-frame worker=%s max_result_age=%.0fms capture_max_fps=%d'
+              % (cfg.VISION_ASYNC, cfg.RESULT_MAX_AGE_S*1000, int(getattr(cfg, 'CAPTURE_MAX_FPS', 0))))
         _capture_loop(cfg, clock, app, image, state, BUILD_ID)
     finally:
         _release(state)

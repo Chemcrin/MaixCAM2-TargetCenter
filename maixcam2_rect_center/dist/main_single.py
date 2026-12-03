@@ -10,13 +10,13 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-03 18:19:26
-    config.py                    sha1=c99adbc04b23
+生成时间：2026-12-03 18:46:27
+    config.py                    sha1=6146876626c9
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=7b8df44fb443
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=a4578a955777
-    vision/logic.py              sha1=5b3eb97497c2
+    vision/logic.py              sha1=445067b4faf8
     vision/maixvision_stream.py  sha1=c30d784f26a0
     vision/output.py             sha1=e5a3bd7d722f
     vision/poll.py               sha1=992056fd530e
@@ -26,7 +26,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': 'c99adbc04b23182c3e2e8ad825b9f4769edc252b', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': 'e5a3bd7d722fa3959099e9c32a2aa470090ed955', 'vision/logic.py': '5b3eb97497c26d8f23e21959e970d63b4db0763c', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': '6146876626c9f978c1a034196af5007a62492340', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': 'e5a3bd7d722fa3959099e9c32a2aa470090ed955', 'vision/logic.py': '445067b4faf80663c4322e1a2970188a49c708ca', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -42,6 +42,13 @@ class Config:
     CAMERA_FPS = 40          # 25ms 采图周期，给 30+fps 识别/显示留余量
     CAMERA_BUFFERS = 2
     SKIP_FRAMES = 10
+    # ★ 采集循环的取帧上限（fps）。相机实际输出可能高于 CAMERA_FPS（实测 60fps），
+    #   所以采集线程不能"能跑多快跑多快"：一旦跑得比流水线快，每轮都在 cam.read() 里
+    #   阻塞等新帧，既白等又把解释器锁让给一个不做事的线程；同时每秒 60 次的拷贝/投递
+    #   识别根本消费不了（3~10fps）。
+    #   30 = 给识别（20~30fps 上限）留够新帧，又比相机 40fps 低一档，read() 永远不阻塞。
+    #   0 = 不限速（对照 2.0.0 的行为，只用于 A/B，不要日常跑）。
+    CAPTURE_MAX_FPS = 30
     # 软件畸变校正默认关闭：未按本镜头标定会**引入**畸变（2026-10-10 实测定案）
     LENS_CORR = False
     LENS_STRENGTH = 1.5
@@ -2278,7 +2285,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.2.4-2026-12-03"
+BUILD_ID = "2.3.0-2026-12-03"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -3538,7 +3545,21 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
     poller = FramePoller(cam, image, getattr(cfg, 'LENS_CORR', False),
                          getattr(cfg, 'LENS_STRENGTH', 1.5), clock)
     buttons = state.get('buttons')
+    # ★ 采集节拍：相机实际出帧率可能高于 CAMERA_FPS（实测 60fps），循环一旦不受限，
+    #   每一轮都会在 cam.read() 里阻塞等新帧，并把同样的拷贝/投递做满 60 次/秒。
+    #   这里按 CAPTURE_MAX_FPS 排节拍：睡够再去 read，帧一定已经就绪，read 不再阻塞。
+    #   `loop=` 从 sleep 之后开始计，量到的仍是"真正干活的时间"。
+    cap_fps = float(getattr(cfg, 'CAPTURE_MAX_FPS', 0) or 0)
+    interval = (1.0 / cap_fps) if cap_fps > 0 else 0.0
+    next_at = clock.perf_counter()
     while not app.need_exit():
+        if interval > 0:
+            now0 = clock.perf_counter()
+            if next_at > now0:
+                time.sleep(min(interval, next_at - now0))
+            else:
+                next_at = now0          # 落后了就重新对齐，不追帧
+            next_at += interval
         started = clock.perf_counter()
         if buttons is not None:
             action = buttons.poll(started)
@@ -3657,7 +3678,8 @@ def run():
               (BUILD_ID, cfg.SEARCH_WIDTH, cfg.BLACK_FRAME_MM, cfg.EDGE_SAMPLES,
                cfg.REFINE_RADIUS, cfg.TRACK_RADIUS, preview.render_width, cfg.SHOW_FPS))
         print('[preview] async=%s canvas=%dx%d' % (cfg.SHOW_ASYNC, preview.render_width, preview.render_height))
-        print('[vision] latest-frame worker=%s max_result_age=%.0fms' % (cfg.VISION_ASYNC, cfg.RESULT_MAX_AGE_S*1000))
+        print('[vision] latest-frame worker=%s max_result_age=%.0fms capture_max_fps=%d'
+              % (cfg.VISION_ASYNC, cfg.RESULT_MAX_AGE_S*1000, int(getattr(cfg, 'CAPTURE_MAX_FPS', 0))))
         _capture_loop(cfg, clock, app, image, state, BUILD_ID)
     finally:
         _release(state)
