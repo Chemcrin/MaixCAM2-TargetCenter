@@ -177,6 +177,23 @@ def main():
     check("同步模式无显示线程", sync.thread is None)
     sync.close()
 
+    # ---------------------------------------------------------------- 6
+    print("[display] 6. 标注就地画进画布：像素与\"另分配一张\"逐位一致，尺寸不符时安全退回")
+    rng = np.random.RandomState(0)
+    noise = (rng.rand(480, 640) * 255).astype(np.uint8)
+    res6 = dict(result)
+    ref = output.draw_result(noise, res6, 640, top_offset=output.PANEL_H)
+    canvas = np.zeros((480, 640, 3), np.uint8)
+    got = output.draw_result(noise, res6, 640, top_offset=output.PANEL_H, canvas=canvas)
+    check("返回的就是传入的画布", got is canvas)
+    check("与另分配一张逐像素一致", np.array_equal(ref, canvas))
+    small = np.zeros((16, 16, 3), np.uint8)
+    other = output.draw_result(noise, res6, 640, canvas=small)
+    check("尺寸不符时退回自己分配", other is not small and other.shape == (480, 640, 3))
+    half = np.zeros((240, 320, 3), np.uint8)
+    half_out = output.draw_result(noise, res6, 320, canvas=half)
+    check("缩放后尺寸相符时同样就地画", half_out is half and half_out.shape == (240, 320, 3))
+
     print("[display] %s（失败 %d 项）" % ("PASS" if not FAILS else "FAIL", len(FAILS)))
     return 1 if FAILS else 0
 

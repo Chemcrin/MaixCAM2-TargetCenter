@@ -10,15 +10,15 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-03 18:46:27
+生成时间：2026-12-03 18:47:12
     config.py                    sha1=6146876626c9
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=7b8df44fb443
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=a4578a955777
-    vision/logic.py              sha1=445067b4faf8
+    vision/logic.py              sha1=9022a5abf1cf
     vision/maixvision_stream.py  sha1=c30d784f26a0
-    vision/output.py             sha1=e5a3bd7d722f
+    vision/output.py             sha1=b3c3ee9fc4be
     vision/poll.py               sha1=992056fd530e
     vision/zdt.py                sha1=e50382172f2d
 """
@@ -26,7 +26,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': '6146876626c9f978c1a034196af5007a62492340', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': 'e5a3bd7d722fa3959099e9c32a2aa470090ed955', 'vision/logic.py': '445067b4faf80663c4322e1a2970188a49c708ca', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': '6146876626c9f978c1a034196af5007a62492340', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': 'b3c3ee9fc4be6634372221c10cf23ffd60164d9d', 'vision/logic.py': '9022a5abf1cf8e5cc0f87e2fa5438eeb76ba83ec', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -1469,6 +1469,17 @@ _LINK = (0, 160, 255)        # BGR 橙：光斑->靶心连线
 
 
 # ------------------------------------------------------------------ 画框
+_TEXT_W = {}          # 文字宽度缓存：BUILD_ID 整场会话不变，没必要每帧量一次（板上一次 ~1ms）
+
+
+def _text_width(text, scale, thickness=1):
+    width = _TEXT_W.get((text, scale, thickness))
+    if width is None:
+        width = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)[0][0]
+        _TEXT_W[(text, scale, thickness)] = width
+    return width
+
+
 def _draw_build(canvas, result, top_offset=0):
     """右上角打 BUILD_ID 短标识：不接串口也能确认板子上跑的是哪一版。
 
@@ -1484,13 +1495,16 @@ def _draw_build(canvas, result, top_offset=0):
     else:
         short = tag.split("-", 3)[-1] if tag.count("-") >= 3 else tag
     text = "v" + short
-    (tw, _th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, .38, 1)
-    cv2.putText(canvas, text, (max(4, canvas.shape[1] - tw - 8), 18 + top_offset),
+    cv2.putText(canvas, text, (max(4, canvas.shape[1] - _text_width(text, .38) - 8), 18 + top_offset),
                 cv2.FONT_HERSHEY_SIMPLEX, .38, (0, 220, 255), 1)
 
 
-def draw_result(gray, result, show_width=480, top_offset=0):
+def draw_result(gray, result, show_width=480, top_offset=0, canvas=None):
     """把一帧结果画成 BGR 画布。坐标一律按 scale 换算，文字仍报原图坐标。
+
+    `canvas` 给定时**就地画进它**（尺寸必须与缩放后的帧一致，否则退回自己分配）：
+    显示路径里画布本来就是每帧复用的一张，先 cvtColor 一张再拷过去等于每帧多付一次
+    900KB 的分配+拷贝（板上几毫秒）。
 
     配色语义（三条线各管一件事，别再混着画）：
         绿 2px   `detected_quad` —— 本帧**实际锁定**的轮廓，永远贴合画面里的边；
@@ -1503,7 +1517,11 @@ def draw_result(gray, result, show_width=480, top_offset=0):
     scale = min(1.0, float(show_width) / max(1, g.shape[1]))
     if scale < 1:
         g = cv2.resize(g, (int(round(g.shape[1] * scale)), int(round(g.shape[0] * scale))))
-    canvas = cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
+    if (canvas is not None and getattr(canvas, "ndim", 0) == 3 and canvas.shape[2] == 3
+            and canvas.shape[0] == g.shape[0] and canvas.shape[1] == g.shape[1]):
+        cv2.cvtColor(g, cv2.COLOR_GRAY2BGR, dst=canvas)
+    else:
+        canvas = cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
 
     if not result.get("valid"):
         reason = result.get("fail_reason") or result.get("stage") or "-"
@@ -1664,6 +1682,7 @@ class TouchButtons:
         self._down_at = 0.0
         self._flash = None
         self._flash_until = 0.0
+        self._label_size = {}          # 标签文字尺寸缓存：字体字号固定，量一次就够
 
     def _rects(self):
         gap, margin, height = 8, 8, 38
@@ -1702,7 +1721,11 @@ class TouchButtons:
             color = (45, 140, 45) if active else ((45, 45, 155) if name == 'stop' else (55, 55, 55))
             cv2.rectangle(canvas, (x, y), (x+w, y+h), color, -1)
             cv2.rectangle(canvas, (x, y), (x+w, y+h), (220, 220, 220), 1)
-            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, .48, 1)
+            size = self._label_size.get(label)
+            if size is None:
+                size = self._label_size[label] = cv2.getTextSize(
+                    label, cv2.FONT_HERSHEY_SIMPLEX, .48, 1)[0]
+            tw, th = size
             cv2.putText(canvas, label, (x+(w-tw)//2, y+(h+th)//2),
                         cv2.FONT_HERSHEY_SIMPLEX, .48, (255, 255, 255), 1, cv2.LINE_AA)
 
@@ -1918,16 +1941,20 @@ class Preview:
             self._free.append(job[0])
 
     def _blit(self, view, canvas, status, now):
-        """等比缩放 + 居中（不拉伸），叠状态条与触摸按钮。"""
-        vh, vw = view.shape[:2]
-        rw, rh = self.render_width, self.render_height
-        scale = min(rw / float(vw), rh / float(vh))         # 取两轴较小比例 → 完整装入
-        nw, nh = max(1, int(round(vw * scale))), max(1, int(round(vh * scale)))
-        ox, oy = (rw - nw) // 2, (rh - nh) // 2             # 居中偏移
-        if (nw, nh) != (rw, rh):
-            canvas[:] = 0                                   # 只有真存在黑边时才需要刷黑背景
-        canvas[oy:oy + nh, ox:ox + nw] = (
-            view if (nw, nh) == (vw, vh) else cv2.resize(view, (nw, nh)))
+        """等比缩放 + 居中（不拉伸），叠状态条与触摸按钮。
+
+        `view is canvas` 表示标注已经就地画进画布（尺寸必然一致），这时整幅拷贝可以整段跳过。
+        """
+        if view is not canvas:
+            vh, vw = view.shape[:2]
+            rw, rh = self.render_width, self.render_height
+            scale = min(rw / float(vw), rh / float(vh))     # 取两轴较小比例 → 完整装入
+            nw, nh = max(1, int(round(vw * scale))), max(1, int(round(vh * scale)))
+            ox, oy = (rw - nw) // 2, (rh - nh) // 2         # 居中偏移
+            if (nw, nh) != (rw, rh):
+                canvas[:] = 0                               # 只有真存在黑边时才需要刷黑背景
+            canvas[oy:oy + nh, ox:ox + nw] = (
+                view if (nw, nh) == (vw, vh) else cv2.resize(view, (nw, nh)))
         if status:
             # 左下角状态串（aim 状态机名 / HOLD / FAULT）。
             status_y = self.render_height - (58 if self.buttons is not None else 8)
@@ -1949,8 +1976,11 @@ class Preview:
                 self._annotate = True
         canvas = self._canvas_for()
         if self._annotate:
+            # 画布与相机帧同尺寸（SHOW_WIDTH=0 的默认情形）时就地画，省一次整幅分配+拷贝。
+            target = (canvas if (frame.shape[0] == canvas.shape[0]
+                                 and frame.shape[1] == canvas.shape[1]) else None)
             view = draw_result(frame, result, self.render_width,
-                               top_offset=PANEL_H if laser else 0)
+                               top_offset=PANEL_H if laser else 0, canvas=target)
             if laser is not None:
                 draw_laser_overlay(view, laser, result,
                                    min(1., self.render_width / float(frame.shape[1])),
@@ -2285,7 +2315,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.3.0-2026-12-03"
+BUILD_ID = "2.3.1-2026-12-03"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
