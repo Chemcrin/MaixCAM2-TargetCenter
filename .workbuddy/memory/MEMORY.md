@@ -59,7 +59,7 @@
 - 手感：PULSE_PER_PX_*=3.67（未标定占位）、ACC_TRACK=80、DEADBAND=1.0；
   GAIN/GAIN_COARSE/RPM/MAX_STEP 被 `apply_aim_profile("smooth")` 覆盖，读字面值会读错。
   实测闭环会过冲（dx 86 → -55），属云台标定问题，不是识别问题。
-- 轴（v2.4.0 起）：两轴**并接 U0 单总线**（A28/A29, ttyS0），`ADDR_YAW=1 / ADDR_PITCH=2`
-  （pitch 驱动器物理 ID 已改 2，yaw 菜单需改 1）；`zdt.bus_plan` 按设备路径归并，回帧按帧头地址分发，
+- 轴（v2.4.1 起）：两轴**并接 U0 单总线**（A28/A29, ttyS0），`ADDR_YAW=2 / ADDR_PITCH=1`
+  （yaw 被云台结构固定、地址不动；pitch 菜单须为 1）；`zdt.bus_plan` 按设备路径归并，回帧按帧头地址分发，
   同线撞地址直接拒开总线。正方向均 CCW；DIR_SIGN_*=-1 未标定，越追越偏就翻号。
   AIM_PROFILE="smooth" 用户明确保持。
