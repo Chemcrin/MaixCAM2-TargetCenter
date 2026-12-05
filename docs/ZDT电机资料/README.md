@@ -53,15 +53,18 @@
 也不需要读回电流/电压/状态位；要加时按 p.38 与 p.41–44 补齐，并同步维护 `docs/云台控制说明.md`。
 
 轴地址与串口落在 `config.py`（`ADDR_YAW` / `ADDR_PITCH`、`YAW_DEV` / `PITCH_DEV`），
-轴映射定案见 `AGENTS.md` §2。
+轴映射定案见 `AGENTS.md` §2。两轴**共用同一条 UART**（多机共线），
+设备路径相同即视为一条总线，回帧按帧头地址分回各轴。
 
 ## 上板前必须核对的三项驱动器设置
 
 手册 p.19–22 有逐项说明，出厂默认值与本项目要求不同：
 
 1. `P_Serial` → `UART_FUN`：出厂为 `RxTx_OFF`，不改则串口静默无响应。
-2. `UartBaud` → `115200`、`Checksum` → `0x6B`、`Response` → `Receive`：与 `config.py` 一致。
-3. `ID_Addr` → 两轴分别 1 / 2（地址跟着电机走，不跟端口）。
+2. `UartBaud` → `115200`、`Checksum` → `0x6B`：与 `config.py` 一致。
+   `Response` 两轴共用一条线时建议设 `None`（都设 `Receive` 会让两条回帧同时上线互相踩，
+   至少只留一轴回复）。
+3. `ID_Addr` → yaw=1、pitch=2（地址跟着电机走，不跟端口；**同一条线上不得重号**）。
 
 ## 上位机
 
