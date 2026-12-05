@@ -129,9 +129,10 @@ class Config:
     # "detect"：每 LASER_INTERVAL_S 实测一次，用于重标 U/V
     ENABLE_LASER = True
     # 标定依据：实机一帧"实际光斑已落在黑框中心"时读数 dx=-0.7、dy=-47.8
-    #（dy = 靶心v − 光斑v），即真实光斑比旧常量 (294,202) 高 47.8px → 新常量取实测靶心。
+    #（dy = 靶心v − 光斑v），即真实光斑比旧常量 (294,202) 高 47.8px → 上移到 154。
+    # 上机后实测光斑仍比靶心低约 8px（闭环收敛后光斑落在靶心下方），故 v 再 +8。
     LASER_U_NOMINAL = 293
-    LASER_V_NOMINAL = 154
+    LASER_V_NOMINAL = 162
     LASER_ROI_RADIUS = 64
     LASER_MODE = "fixed"
     LASER_MIN_PEAK = 140.0
