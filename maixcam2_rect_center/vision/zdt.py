@@ -31,8 +31,8 @@
     F6 速度    方向 + 转速(2B) + 加减速档 + 同步位
 
 ⚠ 驱动器菜单三项必须先改：``P_Serial → UART_FUN``（出厂 ``RxTx_OFF``，不改则串口
-完全不响应）、``Checksum = 0x6B``、两轴 ``ID_Addr`` **必须不同**（本项目 yaw=1、
-pitch=2）。写串口不校验对端是否存在，这几项没配好时代码这边**看不出任何异常**，
+完全不响应）、``Checksum = 0x6B``、两轴 ``ID_Addr`` **必须不同**（本项目 yaw=2、
+pitch=1）。写串口不校验对端是否存在，这几项没配好时代码这边**看不出任何异常**，
 只是电机不动；而两条不同轴的地址撞在一起时，一条指令会同时驱动两台电机——
 :func:`bus_plan` 会把这种总线标成 ``conflict`` 并拒绝打开。
 """
@@ -145,8 +145,8 @@ def _axis_devices(cfg):
 
 
 def _axis_addrs(cfg):
-    return {"yaw": int(getattr(cfg, "ADDR_YAW", 1)),
-            "pitch": int(getattr(cfg, "ADDR_PITCH", 2))}
+    return {"yaw": int(getattr(cfg, "ADDR_YAW", 2)),
+            "pitch": int(getattr(cfg, "ADDR_PITCH", 1))}
 
 
 def bus_plan(cfg):
@@ -238,7 +238,7 @@ class StepperLink:
                 self.fault_reason = self.fault_reason or "addr_conflict"
                 print("[gimbal] ERROR %s 上 %s 的 ID_Addr 相同（%s）：一条指令会同时驱动"
                       "两台电机，已拒绝打开这条总线。请先在驱动器菜单把两轴地址改成不同值"
-                      "（本项目 yaw=1 / pitch=2）。" %
+                      "（本项目 yaw=2 / pitch=1）。" %
                       (entry["dev"], "/".join(axes),
                        ", ".join("%s=%d" % kv for kv in sorted(entry["addrs"].items()))))
                 continue
@@ -350,7 +350,7 @@ class StepperLink:
 
     def _addr(self, axis):
         return int(getattr(self.cfg, "ADDR_YAW" if axis == "yaw" else "ADDR_PITCH",
-                           1 if axis == "yaw" else 2))
+                           2 if axis == "yaw" else 1))
 
     # ------------------------------------------------------------- 接收
     def _drain(self):

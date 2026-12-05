@@ -67,7 +67,7 @@ def cfg_with(**overrides):
     base = dict(YAW_DEV="/dev/ttyS0", PITCH_DEV="/dev/ttyS0",
                 YAW_PINS={"A28": "UART0_TX", "A29": "UART0_RX"},
                 PITCH_PINS={"A28": "UART0_TX", "A29": "UART0_RX"},
-                ADDR_YAW=1, ADDR_PITCH=2)
+                ADDR_YAW=2, ADDR_PITCH=1)
     base.update(overrides)
     return type('BusCfg', (Config,), base)
 
@@ -93,15 +93,15 @@ class SharedBusTest(unittest.TestCase):
         self.assertTrue(link.move("yaw", True, 100, 60, 10))
         self.assertTrue(link.move("pitch", False, 50, 60, 10))
         self.assertEqual(bytes(FakeUART.instances[0].tx),
-                         cmd_position(1, True, 60, 100, acc=10) +
-                         cmd_position(2, False, 60, 50, acc=10))
+                         cmd_position(2, True, 60, 100, acc=10) +
+                         cmd_position(1, False, 60, 50, acc=10))
 
     def test_rx_frames_are_split_by_address(self):
         link = StepperLink(cfg_with())
         port = FakeUART.instances[0]
         # 先掺两字节垃圾，再交错来两帧
-        port.rx.extend(bytes([0x00, 0xFF]) + bytes([1]) + ACK_OK +
-                       bytes([2]) + ACK_OK + bytes([1]) + ACK_OK)
+        port.rx.extend(bytes([0x00, 0xFF]) + bytes([2]) + ACK_OK +
+                       bytes([1]) + ACK_OK + bytes([2]) + ACK_OK)
         feedback = link.poll(1.0)
         self.assertEqual([axis for axis, _ in feedback["frames"]],
                          ["yaw", "pitch", "yaw"])
@@ -112,14 +112,14 @@ class SharedBusTest(unittest.TestCase):
     def test_e2_frame_only_reenables_its_own_axis(self):
         link = StepperLink(cfg_with())
         port = FakeUART.instances[0]
-        port.rx.extend(bytes([2, 0xF3, 0xE2, CR]))
+        port.rx.extend(bytes([1, 0xF3, 0xE2, CR]))
         port.tx = bytearray()
         feedback = link.poll(1.0)
         self.assertEqual(feedback["reenabled"], ["pitch"])
-        self.assertEqual(bytes(port.tx), bytes([2]) + bytes([0xF3, 0xAB, 1, 0, CR]))
+        self.assertEqual(bytes(port.tx), bytes([1]) + bytes([0xF3, 0xAB, 1, 0, CR]))
 
     def test_same_address_refuses_to_open_bus(self):
-        link = StepperLink(cfg_with(ADDR_YAW=2, ADDR_PITCH=2))
+        link = StepperLink(cfg_with(ADDR_PITCH=2))
         self.assertEqual(FakeUART.instances, [])
         self.assertEqual(link.fault_reason, "addr_conflict")
         self.assertFalse(link._stats["yaw"])
@@ -153,8 +153,8 @@ class BusPlanTest(unittest.TestCase):
         plan = bus_plan(cfg_with())
         self.assertEqual(len(plan), 1)
         self.assertFalse(plan[0]["conflict"])
-        self.assertEqual(plan[0]["by_addr"], {1: "yaw", 2: "pitch"})
-        self.assertTrue(bus_plan(cfg_with(ADDR_PITCH=1))[0]["conflict"])
+        self.assertEqual(plan[0]["by_addr"], {2: "yaw", 1: "pitch"})
+        self.assertTrue(bus_plan(cfg_with(ADDR_PITCH=2))[0]["conflict"])
 
 
 if __name__ == "__main__":

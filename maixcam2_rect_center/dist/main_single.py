@@ -10,23 +10,23 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-05 19:06:38
-    config.py                    sha1=afb5a801ec7d
+生成时间：2026-12-05 20:30:55
+    config.py                    sha1=c641f1cc5767
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=7b8df44fb443
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=a4578a955777
-    vision/logic.py              sha1=67716660ea00
+    vision/logic.py              sha1=2f6546a5c2ea
     vision/maixvision_stream.py  sha1=c30d784f26a0
     vision/output.py             sha1=313b25edbe8d
     vision/poll.py               sha1=992056fd530e
-    vision/zdt.py                sha1=93dfb05a8fbd
+    vision/zdt.py                sha1=55cea35d0ef1
 """
 
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': 'afb5a801ec7d7ade04b7a44541a238776a5f4a57', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '93dfb05a8fbd34064e298d5bff04693af206544f', 'vision/output.py': '313b25edbe8da480697c424be8d5a055c5943e3d', 'vision/logic.py': '67716660ea00bfce5a162c9b814ca12277947ce4', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': 'c641f1cc5767577bad925db5b8b9303f48c5085e', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': '313b25edbe8da480697c424be8d5a055c5943e3d', 'vision/logic.py': '2f6546a5c2eae9baa748ea74b14577ff44803ead', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -79,8 +79,8 @@ class Config:
     # ---- 双 ZDT 云台链路（单总线方案，轴映射见 AGENTS.md §2）----
     #   两台驱动器并联在**同一条** UART 上，靠帧头地址区分：
     #     总线 = UART0 / A28,A29 / /dev/ttyS0（两轴共用一条线，省下一路串口）
-    #     yaw   ID=1
-    #     pitch ID=2（驱动器菜单里由 1 改成 2）
+    #     yaw   ID=2（云台结构固定，地址保持原值，不拆电机改菜单）
+    #     pitch ID=1
     #   ★ 同一条线上两个 ID 必须不同；撞地址会被 zdt.bus_plan 判 conflict 并拒绝开总线
     #     （否则一条指令两台电机一起动，云台会自己打自己）。
     #   ⚠ 两轴 TX 并联到 MCU 的 RX：若都设 Response=Receive，回帧可能同时上线互相踩。
@@ -92,7 +92,7 @@ class Config:
     PITCH_DEV, PITCH_BAUD = "/dev/ttyS0", 115200
     # ⚠ U0 必须显式 pinmap（空表静默不通）；ttyS0 还是系统日志口，故开机清 RX
     PITCH_PINS = {"A28": "UART0_TX", "A29": "UART0_RX"}
-    ADDR_YAW, ADDR_PITCH = 1, 2
+    ADDR_YAW, ADDR_PITCH = 2, 1
     PINMAP_STRICT = False    # 失败只告警，避免把真故障藏成"打不开"
     FLUSH_RX_ON_START = True
     MOTOR_PULSES_PER_REV = 3200   # 运动时间模型用；未标定前用出厂值
@@ -1037,8 +1037,8 @@ _MOD_SRC['vision.zdt'] = r'''
     F6 速度    方向 + 转速(2B) + 加减速档 + 同步位
 
 ⚠ 驱动器菜单三项必须先改：``P_Serial → UART_FUN``（出厂 ``RxTx_OFF``，不改则串口
-完全不响应）、``Checksum = 0x6B``、两轴 ``ID_Addr`` **必须不同**（本项目 yaw=1、
-pitch=2）。写串口不校验对端是否存在，这几项没配好时代码这边**看不出任何异常**，
+完全不响应）、``Checksum = 0x6B``、两轴 ``ID_Addr`` **必须不同**（本项目 yaw=2、
+pitch=1）。写串口不校验对端是否存在，这几项没配好时代码这边**看不出任何异常**，
 只是电机不动；而两条不同轴的地址撞在一起时，一条指令会同时驱动两台电机——
 :func:`bus_plan` 会把这种总线标成 ``conflict`` 并拒绝打开。
 """
@@ -1151,8 +1151,8 @@ def _axis_devices(cfg):
 
 
 def _axis_addrs(cfg):
-    return {"yaw": int(getattr(cfg, "ADDR_YAW", 1)),
-            "pitch": int(getattr(cfg, "ADDR_PITCH", 2))}
+    return {"yaw": int(getattr(cfg, "ADDR_YAW", 2)),
+            "pitch": int(getattr(cfg, "ADDR_PITCH", 1))}
 
 
 def bus_plan(cfg):
@@ -1244,7 +1244,7 @@ class StepperLink:
                 self.fault_reason = self.fault_reason or "addr_conflict"
                 print("[gimbal] ERROR %s 上 %s 的 ID_Addr 相同（%s）：一条指令会同时驱动"
                       "两台电机，已拒绝打开这条总线。请先在驱动器菜单把两轴地址改成不同值"
-                      "（本项目 yaw=1 / pitch=2）。" %
+                      "（本项目 yaw=2 / pitch=1）。" %
                       (entry["dev"], "/".join(axes),
                        ", ".join("%s=%d" % kv for kv in sorted(entry["addrs"].items()))))
                 continue
@@ -1356,7 +1356,7 @@ class StepperLink:
 
     def _addr(self, axis):
         return int(getattr(self.cfg, "ADDR_YAW" if axis == "yaw" else "ADDR_PITCH",
-                           1 if axis == "yaw" else 2))
+                           2 if axis == "yaw" else 1))
 
     # ------------------------------------------------------------- 接收
     def _drain(self):
@@ -2434,7 +2434,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.4.0-2026-12-05"
+BUILD_ID = "2.4.1-2026-12-05"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0

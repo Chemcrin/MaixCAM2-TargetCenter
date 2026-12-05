@@ -42,8 +42,8 @@ class Config:
     # ---- 双 ZDT 云台链路（单总线方案，轴映射见 AGENTS.md §2）----
     #   两台驱动器并联在**同一条** UART 上，靠帧头地址区分：
     #     总线 = UART0 / A28,A29 / /dev/ttyS0（两轴共用一条线，省下一路串口）
-    #     yaw   ID=1
-    #     pitch ID=2（驱动器菜单里由 1 改成 2）
+    #     yaw   ID=2（云台结构固定，地址保持原值，不拆电机改菜单）
+    #     pitch ID=1
     #   ★ 同一条线上两个 ID 必须不同；撞地址会被 zdt.bus_plan 判 conflict 并拒绝开总线
     #     （否则一条指令两台电机一起动，云台会自己打自己）。
     #   ⚠ 两轴 TX 并联到 MCU 的 RX：若都设 Response=Receive，回帧可能同时上线互相踩。
@@ -55,7 +55,7 @@ class Config:
     PITCH_DEV, PITCH_BAUD = "/dev/ttyS0", 115200
     # ⚠ U0 必须显式 pinmap（空表静默不通）；ttyS0 还是系统日志口，故开机清 RX
     PITCH_PINS = {"A28": "UART0_TX", "A29": "UART0_RX"}
-    ADDR_YAW, ADDR_PITCH = 1, 2
+    ADDR_YAW, ADDR_PITCH = 2, 1
     PINMAP_STRICT = False    # 失败只告警，避免把真故障藏成"打不开"
     FLUSH_RX_ON_START = True
     MOTOR_PULSES_PER_REV = 3200   # 运动时间模型用；未标定前用出厂值
