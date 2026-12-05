@@ -10,23 +10,23 @@ calib_gimbal.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-11-24 00:09:30
-    config.py                    sha1=79a5b2cd663e
+生成时间：2026-12-05 19:06:44
+    config.py                    sha1=afb5a801ec7d
     target_api.py                sha1=7b8df44fb443
     tools/calib_main.py          sha1=3c95f124966e
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=a4578a955777
-    vision/logic.py              sha1=3753d234da0a
+    vision/logic.py              sha1=67716660ea00
     vision/maixvision_stream.py  sha1=c30d784f26a0
-    vision/output.py             sha1=7dc04c56e5d0
+    vision/output.py             sha1=313b25edbe8d
     vision/poll.py               sha1=992056fd530e
-    vision/zdt.py                sha1=e50382172f2d
+    vision/zdt.py                sha1=93dfb05a8fbd
 """
 
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': '79a5b2cd663e7084f2b656d1b433138d32db7920', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': '7dc04c56e5d04fcc50fd21ec0357aad222fa2023', 'vision/logic.py': '3753d234da0a8ab429ac87ca91bcaa610bea4133', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'tools/calib_main.py': '3c95f124966e66a91036b1659e2da3058f232dc1'}
+_SRC_SHA1 = {'config.py': 'afb5a801ec7d7ade04b7a44541a238776a5f4a57', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '93dfb05a8fbd34064e298d5bff04693af206544f', 'vision/output.py': '313b25edbe8da480697c424be8d5a055c5943e3d', 'vision/logic.py': '67716660ea00bfce5a162c9b814ca12277947ce4', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'tools/calib_main.py': '3c95f124966e66a91036b1659e2da3058f232dc1'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -42,6 +42,13 @@ class Config:
     CAMERA_FPS = 40          # 25ms 采图周期，给 30+fps 识别/显示留余量
     CAMERA_BUFFERS = 2
     SKIP_FRAMES = 10
+    # ★ 采集循环的取帧上限（fps）。相机实际输出可能高于 CAMERA_FPS（实测 60fps），
+    #   所以采集线程不能"能跑多快跑多快"：一旦跑得比流水线快，每轮都在 cam.read() 里
+    #   阻塞等新帧，既白等又把解释器锁让给一个不做事的线程；同时每秒 60 次的拷贝/投递
+    #   识别根本消费不了（3~10fps）。
+    #   30 = 给识别（20~30fps 上限）留够新帧，又比相机 40fps 低一档，read() 永远不阻塞。
+    #   0 = 不限速（对照 2.0.0 的行为，只用于 A/B，不要日常跑）。
+    CAPTURE_MAX_FPS = 30
     # 软件畸变校正默认关闭：未按本镜头标定会**引入**畸变（2026-10-10 实测定案）
     LENS_CORR = False
     LENS_STRENGTH = 1.5
@@ -52,28 +59,40 @@ class Config:
     SHOW_STREAM = True
     # 0 = 用屏幕原始宽度（推荐）：640×480 画布与相机同尺寸，驱动层不再缩放
     SHOW_WIDTH = 0
-    SHOW_FPS = 30
+    SHOW_FPS = 30            # 显示节拍的**上限**；实际节拍会按绘制成本自适应下调
+    SHOW_MIN_FPS = 15        # 自适应降频的下限（显示内容不降级，只降刷新率）
     SHOW_JPEG_QUALITY = 70
     # 子进程图传的投递宽度（0 = 原样投 640×480）。240 时编码/网络量约为原样 1/6，
     # 但画面细节（胶带边、同心圆）会被压掉，看判据时容易误判；默认投 480 兼顾清晰与带宽，
     # 现场追帧率再临时降回 240。
     SHOW_STREAM_WIDTH = 480
     VISION_ASYNC = True      # 后台识别，忙时只保留最新帧，不积压旧图
-    SHOW_ASYNC = True        # 独立显示线程：show() 慢只掉预览帧，不拖识别/串口/闭环
+    SHOW_ASYNC = True        # 独立显示线程：标注绘制 + show() 都在里面，慢只掉预览帧
+    # 显示线程的失败策略（2026-11-30 显示线程整线程崩死、画面冻结的教训）：
+    # 绘制崩了先降级成"只显示原帧"，不再画框但画面继续；隔一阵再试一次标注。
+    SHOW_RETRY = 5           # show() 连续失败多少次才停用预览（偶发一次只丢那一帧）
+    SHOW_PAINT_RETRY = 150   # 标注绘制崩了以后隔多少帧再试（0 = 本会话不再试）
     RESULT_MAX_AGE_S = 0.40  # 以采图时刻计龄；过期结果不画框、不下发指令（30fps 下收紧窗口）
     OPENCV_THREADS = 1
     LOG_INTERVAL = 2.0
 
-    # ---- 双 ZDT 云台链路（轴映射 2026-10-09 实测定案，见 AGENTS.md §2）----
-    #   yaw   = UART2 / B0,B1   / /dev/ttyS2 / 驱动器 ID=2
-    #   pitch = UART0 / A28,A29 / /dev/ttyS0 / 驱动器 ID=1
+    # ---- 双 ZDT 云台链路（单总线方案，轴映射见 AGENTS.md §2）----
+    #   两台驱动器并联在**同一条** UART 上，靠帧头地址区分：
+    #     总线 = UART0 / A28,A29 / /dev/ttyS0（两轴共用一条线，省下一路串口）
+    #     yaw   ID=1
+    #     pitch ID=2（驱动器菜单里由 1 改成 2）
+    #   ★ 同一条线上两个 ID 必须不同；撞地址会被 zdt.bus_plan 判 conflict 并拒绝开总线
+    #     （否则一条指令两台电机一起动，云台会自己打自己）。
+    #   ⚠ 两轴 TX 并联到 MCU 的 RX：若都设 Response=Receive，回帧可能同时上线互相踩。
+    #     推荐两轴 Response=None（不回复，只发令；看门狗对"从未回帧的轴"自动停用），
+    #     或只留一轴回复。
     ENABLE_GIMBAL = True
-    YAW_DEV, YAW_BAUD = "/dev/ttyS2", 115200
-    YAW_PINS = {"B0": "UART2_TX", "B1": "UART2_RX"}
+    YAW_DEV, YAW_BAUD = "/dev/ttyS0", 115200
+    YAW_PINS = {"A28": "UART0_TX", "A29": "UART0_RX"}
     PITCH_DEV, PITCH_BAUD = "/dev/ttyS0", 115200
     # ⚠ U0 必须显式 pinmap（空表静默不通）；ttyS0 还是系统日志口，故开机清 RX
     PITCH_PINS = {"A28": "UART0_TX", "A29": "UART0_RX"}
-    ADDR_YAW, ADDR_PITCH = 2, 1
+    ADDR_YAW, ADDR_PITCH = 1, 2
     PINMAP_STRICT = False    # 失败只告警，避免把真故障藏成"打不开"
     FLUSH_RX_ON_START = True
     MOTOR_PULSES_PER_REV = 3200   # 运动时间模型用；未标定前用出厂值
@@ -141,13 +160,23 @@ class Config:
     FILTER_RESET_PX = 25.0        # 单帧跳变超过它直接对齐，不拖尾
     RECT_MODEL_MM = (TARGET_LONG_MM, TARGET_SHORT_MM)  # 纸面模型尺寸；只影响 width_mm/height_mm 输出
     RECT_KEEP_STAGES = False      # 真：把二值图留在 last_stages，供 --stage 导出
+    # ★ 重搜的单帧时间上限（毫秒），0 = 不限制。只截断"这一帧还继续验不验"，
+    #   不改任何判据（带宽/亮度/覆盖率/形状门一个都不放松）；**提案阶段不截断**，
+    #   所以候选集与不设预算时完全一致（见 logic._candidate_quads 的说明）。
+    #   为什么要有它：板上一次带宽体检约 9ms，一个 `_scan` 最多 8 候选 × 2 档阈值，
+    #   掉锁一帧曾经冲到 100~400ms（更早版本 500~1400ms）；而超过
+    #   RESULT_MAX_AGE_S(0.40s) 的结果算完即丢，那段时间白付还拖慢采集与显示。
+    SEARCH_BUDGET_MS = 150.0
 
     # ---- 激光光斑读数（相机与激光固连，光斑位置近似固定）----
     # "fixed"：不检测，每帧只算"黑框中心 − 标定常量"，零开销（默认）
     # "detect"：每 LASER_INTERVAL_S 实测一次，用于重标 U/V
     ENABLE_LASER = True
-    LASER_U_NOMINAL = 294
-    LASER_V_NOMINAL = 202
+    # 标定依据：实机一帧"实际光斑已落在黑框中心"时读数 dx=-0.7、dy=-47.8
+    #（dy = 靶心v − 光斑v），即真实光斑比旧常量 (294,202) 高 47.8px → 上移到 154。
+    # 上机后实测光斑仍比靶心低约 8px（闭环收敛后光斑落在靶心下方），故 v 再 +8。
+    LASER_U_NOMINAL = 293
+    LASER_V_NOMINAL = 162
     LASER_ROI_RADIUS = 64
     LASER_MODE = "fixed"
     LASER_MIN_PEAK = 140.0
@@ -977,10 +1006,15 @@ def _child(inherited_fd, width, height, host, port, stream_width, quality, retry
 _MOD_SRC['vision.zdt'] = r'''
 """张大头（ZDT）Emm_V5.0 闭环步进驱动器 —— 设备驱动层。
 
-本文件是**唯一**知道"电机怎么说话"的地方：协议帧怎么拼、两条串口怎么开、
+本文件是**唯一**知道"电机怎么说话"的地方：协议帧怎么拼、总线怎么开、
 返回帧怎么切、ACK/E2 怎么统计、运动时间怎么估。上层（云台决策、识别追踪）
 只调用 ``StepperLink.enable()`` / ``move()`` / ``speed()`` / ``stop()`` / ``poll()``，
 不关心字节序、校验字节和串口设备名。
+
+**总线是"多机共线"的一条**：两台驱动器并联在同一路 UART（同一条 TX/RX），
+靠**帧头的 1 字节地址**区分归属——发令时按轴填地址，收帧时按地址把帧分回各轴。
+所以"哪台电机"由 ``ADDR_*`` 决定，与"哪条线"无关；两条 ``*_DEV`` 写成同一个
+设备路径就是共用总线（见 :func:`bus_plan`）。
 
 **为什么单独成文件**：驱动是"设备方言"，和画图、显示、日志没有关系。原先两者
 合在 ``output.py`` 里，改一个显示配色要翻电机协议，改协议又怕碰坏显示。分开之后
@@ -1003,15 +1037,18 @@ _MOD_SRC['vision.zdt'] = r'''
     F6 速度    方向 + 转速(2B) + 加减速档 + 同步位
 
 ⚠ 驱动器菜单三项必须先改：``P_Serial → UART_FUN``（出厂 ``RxTx_OFF``，不改则串口
-完全不响应）、``Checksum = 0x6B``、两轴 ``ID_Addr`` 分别为 1 / 2。写串口不校验
-对端是否存在，这几项没配好时代码这边**看不出任何异常**，只是电机不动。
+完全不响应）、``Checksum = 0x6B``、两轴 ``ID_Addr`` **必须不同**（本项目 yaw=1、
+pitch=2）。写串口不校验对端是否存在，这几项没配好时代码这边**看不出任何异常**，
+只是电机不动；而两条不同轴的地址撞在一起时，一条指令会同时驱动两台电机——
+:func:`bus_plan` 会把这种总线标成 ``conflict`` 并拒绝打开。
 """
 import math
 import time
 
 __all__ = ["CR", "STATUS_OK", "STATUS_E2",
            "cmd_enable", "cmd_speed", "cmd_position", "cmd_stop_now",
-           "frame_status", "estimate_move_seconds", "speed_profile", "StepperLink"]
+           "frame_status", "estimate_move_seconds", "speed_profile",
+           "bus_plan", "StepperLink"]
 
 # ZDT Emm_V5.0 帧头校验字节与状态码（手册 p.36-38）
 CR = 0x6B
@@ -1106,19 +1143,68 @@ def _readback_pin(pinmap, pin):
         return "?"
 
 
+def _axis_devices(cfg):
+    return {"yaw": (getattr(cfg, "YAW_DEV", "/dev/ttyS0"),
+                    getattr(cfg, "YAW_BAUD", 115200)),
+            "pitch": (getattr(cfg, "PITCH_DEV", "/dev/ttyS0"),
+                      getattr(cfg, "PITCH_BAUD", 115200))}
+
+
+def _axis_addrs(cfg):
+    return {"yaw": int(getattr(cfg, "ADDR_YAW", 1)),
+            "pitch": int(getattr(cfg, "ADDR_PITCH", 2))}
+
+
+def bus_plan(cfg):
+    """把两轴的 (设备 / 引脚 / 地址) 归并成**物理总线清单**。
+
+    ``*_DEV`` 相同 = 同一条总线：只开一个 UART 实例、共用一份 RX 缓冲，
+    收到的帧按帧头地址分回各轴。返回每项::
+
+        {"dev", "baud", "pins", "axes", "addrs", "by_addr", "conflict"}
+
+    ``conflict`` 为真表示**同一条总线上两轴地址相同**——此时一条指令会同时驱动
+    两台电机（云台会自己打自己），所以这类总线必须拒绝打开。
+    纯函数、不碰硬件，可在 PC 上直接单测。
+    """
+    plan, index = [], {}
+    for axis in ("yaw", "pitch"):
+        dev, baud = _axis_devices(cfg)[axis]
+        key = str(dev)
+        entry = index.get(key)
+        if entry is None:
+            entry = index[key] = {"dev": dev, "baud": baud, "pins": {},
+                                  "axes": [], "addrs": {}, "by_addr": {},
+                                  "conflict": False}
+            plan.append(entry)
+        pins = getattr(cfg, "YAW_PINS" if axis == "yaw" else "PITCH_PINS", None) or {}
+        entry["pins"].update(pins)          # 同总线两轴引脚一致，重复设置无害
+        entry["axes"].append(axis)
+        entry["addrs"][axis] = _axis_addrs(cfg)[axis]
+    for entry in plan:
+        addrs = list(entry["addrs"].values())
+        entry["conflict"] = len(set(addrs)) != len(addrs)
+        entry["by_addr"] = {addr: axis for axis, addr in entry["addrs"].items()}
+    return plan
+
+
 class StepperLink:
-    """两条独立 UART 链路；任一轴打开失败不会阻塞另一轴。
+    """多机共线的一条（或按需两条）UART 总线；任一总线打开失败不会阻塞另一条。
 
     对外只暴露五个动作：``enable(axis=None)`` / ``move(axis, ccw, pulses, rpm, acc)`` /
     ``speed(...)`` / ``stop(axis=None)`` / ``poll(now)``，外加 ``stats()`` / ``close()``。
-    上层不需要知道帧长什么样。
+    上层不需要知道帧长什么样、更不需要知道两台电机是同一条线还是两条线。
+
+    内部两层视图：``_buses`` 是**物理**总线（一个 UART 实例一项，可挂多台），
+    ``_ports`` 是**按轴**的 UART 视图（同总线时两轴指向同一个实例）。
+    所以"两轴并到 U0"只需把两个 ``*_DEV`` 写成同一个值，上层代码零改动。
     """
 
     def __init__(self, cfg, clock=None):
         self._clock = clock if clock is not None else time
         self.cfg = cfg
+        self._buses = []
         self._ports = {}
-        self._rxbuf = {"yaw": bytearray(), "pitch": bytearray()}
         self._stats = {"tx": 0, "rx": 0, "ok": 0, "e2": 0, "err": 0,
                        "timeout": 0, "yaw": True, "pitch": True}
         self._last_status = {"yaw": None, "pitch": None}
@@ -1142,21 +1228,28 @@ class StepperLink:
             self._stats["yaw"] = self._stats["pitch"] = False
             print("[gimbal] maix uart/pinmap 不可用，双轴链路关闭: %s" % exc)
             return
-        # ★ 实测轴映射定案（AGENTS.md §2）：yaw=UART2/B0B1/ttyS2/ID2，pitch=UART0/A28A29/ttyS0/ID1。
-        #   两轴都要显式 pinmap（U0 走空表会静默不通）；ID 跟着"电机"走，不跟着端口。
-        pin_sets = {
-            "yaw": getattr(cfg, "YAW_PINS", {"B0": "UART2_TX", "B1": "UART2_RX"}),
-            "pitch": getattr(cfg, "PITCH_PINS", {"A28": "UART0_TX", "A29": "UART0_RX"}),
-        }
-        devices = {"yaw": (getattr(cfg, "YAW_DEV", "/dev/ttyS2"),
-                           getattr(cfg, "YAW_BAUD", 115200)),
-                   "pitch": (getattr(cfg, "PITCH_DEV", "/dev/ttyS0"),
-                             getattr(cfg, "PITCH_BAUD", 115200))}
+        # ★ 轴映射定案（AGENTS.md §2）：两轴并联在 UART0/A28A29/ttyS0，
+        #   靠帧头地址区分（yaw=1、pitch=2）。总线必须显式 pinmap（U0 走空表会静默不通），
+        #   ID 跟着"电机"走，不跟着端口。
         strict = bool(getattr(cfg, "PINMAP_STRICT", False))
         flush_rx = bool(getattr(cfg, "FLUSH_RX_ON_START", False))
-        for axis in ("yaw", "pitch"):
+        for entry in bus_plan(cfg):
+            axes = entry["axes"]
+            if entry["conflict"]:
+                # 同一条线上两台电机同地址：每条指令会被两台同时执行（云台自打自）。
+                # 宁可整条总线不打开、上电即 FAULT，也不下发会伤机械的模糊指令。
+                self._stats["err"] += 1
+                for axis in axes:
+                    self._stats[axis] = False
+                self.fault_reason = self.fault_reason or "addr_conflict"
+                print("[gimbal] ERROR %s 上 %s 的 ID_Addr 相同（%s）：一条指令会同时驱动"
+                      "两台电机，已拒绝打开这条总线。请先在驱动器菜单把两轴地址改成不同值"
+                      "（本项目 yaw=1 / pitch=2）。" %
+                      (entry["dev"], "/".join(axes),
+                       ", ".join("%s=%d" % kv for kv in sorted(entry["addrs"].items()))))
+                continue
             try:
-                for pin, func in pin_sets[axis].items():
+                for pin, func in entry["pins"].items():
                     try:
                         result = pinmap.set_pin_function(pin, func)
                         failed = (result is not None and hasattr(result, "value")
@@ -1172,28 +1265,37 @@ class StepperLink:
                     else:
                         print("[gimbal] pinmap %s=%s ok (readback=%s)" %
                               (pin, func, _readback_pin(pinmap, pin)))
-                self._ports[axis] = uart.UART(*devices[axis])
+                bus = {"port": uart.UART(entry["dev"], entry["baud"]),
+                       "axes": list(axes), "by_addr": dict(entry["by_addr"]),
+                       "rx": bytearray()}
+                self._buses.append(bus)
+                for axis in axes:
+                    self._ports[axis] = bus["port"]
                 if flush_rx:
-                    # U0(pitch) 是系统日志口：开机先丢掉内核启动日志/终端回显等 RX 残留。
-                    self._flush_rx(axis)
+                    # U0 是系统日志口：开机先丢掉内核启动日志/终端回显等 RX 残留。
+                    self._flush_bus(bus)
             except Exception as exc:
-                self._stats[axis] = False
+                for axis in axes:
+                    self._stats[axis] = False
                 self._stats["err"] += 1
-                print("[gimbal] %s UART open failed: %s" % (axis, exc))
+                print("[gimbal] %s UART open failed: %s" % (entry["dev"], exc))
 
     # ------------------------------------------------------------- 发送
-    def _flush_rx(self, axis):
-        """清空该轴串口开机前的 RX 残留（U0=系统日志口，会混内核启动日志/终端回显）。"""
-        port = self._ports.get(axis)
-        if port is None:
-            return
+    def _flush_bus(self, bus):
+        """清空该总线开机前的 RX 残留（U0=系统日志口，会混内核启动日志/终端回显）。"""
         try:
-            available = int(port.available(0))
+            available = int(bus["port"].available(0))
             if available > 0:
-                port.read(min(available, int(getattr(self.cfg, "UART_RX_MAX_BYTES", 256))), timeout=0)
+                bus["port"].read(min(available, int(getattr(self.cfg, "UART_RX_MAX_BYTES", 256))),
+                                 timeout=0)
         except Exception:
             pass
-        self._rxbuf[axis] = bytearray()
+        bus["rx"] = bytearray()
+
+    def _flush_rx(self, axis):
+        for bus in self._buses:
+            if axis in bus["axes"]:
+                self._flush_bus(bus)
 
     def _write(self, axis, payload, now=None):
         port = self._ports.get(axis)
@@ -1258,21 +1360,27 @@ class StepperLink:
 
     # ------------------------------------------------------------- 接收
     def _drain(self):
-        """非阻塞读走两条串口现有字节，切出完整返回帧。"""
+        """非阻塞读走各总线现有字节，按**帧头地址**切出完整返回帧并归回所属轴。
+
+        共线时两台驱动器都会回帧，字节流是交错的；归属只能靠每帧第 1 字节的
+        地址。不属于本总线任何一轴的字节一律丢一字节重对齐（与单轴时的做法一致）。
+        """
         frames = []
-        for axis, port in tuple(self._ports.items()):
+        limit = max(4, int(getattr(self.cfg, "UART_RX_BUFFER_MAX_BYTES", 1024)))
+        for bus in self._buses:
             try:
+                port = bus["port"]
                 available = int(port.available(0))
                 if available > 0:
                     data = port.read(min(available, int(getattr(self.cfg, "UART_RX_MAX_BYTES", 256))), timeout=0)
                     if data:
-                        self._rxbuf[axis].extend(bytes(data))
-                buf = self._rxbuf[axis]
-                limit = max(4, int(getattr(self.cfg, "UART_RX_BUFFER_MAX_BYTES", 1024)))
+                        bus["rx"].extend(bytes(data))
+                buf, by_addr = bus["rx"], bus["by_addr"]
                 if len(buf) > limit:
                     del buf[:-limit]
                 while len(buf) >= 4:
-                    if buf[0] != self._addr(axis):
+                    axis = by_addr.get(buf[0])
+                    if axis is None:
                         del buf[0]
                         continue
                     end = buf.find(bytes([CR]), 1)
@@ -1371,7 +1479,7 @@ class StepperLink:
         return out
 
     def poll(self, now=None):
-        """非阻塞读两条串口并处理反馈；返回 `_ingest` 的 dict（含 frames）。"""
+        """非阻塞读各总线并处理反馈；返回 `_ingest` 的 dict（含 frames）。"""
         now = self._clock.perf_counter() if now is None else float(now)
         return self._ingest(self._drain(), now)
 
@@ -1379,11 +1487,17 @@ class StepperLink:
         return dict(self._stats)
 
     def close(self):
-        for port in tuple(self._ports.values()):
+        closed = []
+        for bus in self._buses:
+            port = bus["port"]
+            if any(port is done for done in closed):   # 共线时两轴同一个实例，只关一次
+                continue
+            closed.append(port)
             try:
                 port.close()
             except Exception:
                 pass
+        self._buses = []
         self._ports.clear()
 '''
 
@@ -1394,8 +1508,9 @@ _MOD_SRC['vision.output'] = r'''
 四层之一，两类内容合成一文件：看得见的 + 会动的。
 
     画面  draw_result / draw_laser_overlay / display_result / aligned_frame
-          Preview（画布池 + 独立显示线程，show() 慢也只掉预览帧）
-          draw_preview（组帧 → 投递渲染）
+          Preview（独立显示线程：标注绘制 + letterbox + show() 都在线程里，
+                  采集线程只做一次投递；画得慢、show 慢都只掉预览帧）
+          draw_preview（采集线程入口：只投递"该画什么"，不做像素工作）
     云台  stop_motion / apply_commands（把逻辑层的决策真正下发）
           协议帧与双串口链路在 `vision/zdt.py`，本层再导出以兼容旧调用点
     日志  perf_line（[perf] 行拼装）
@@ -1404,9 +1519,17 @@ _MOD_SRC['vision.output'] = r'''
 
 1. **只接收值，不回查状态**：本层不 import 逻辑层，也不读 `aim.state`；
    故障判定由逻辑层做，本层只执行并如实返回成功/失败。
-2. **显示失败绝不升级**：任何绘制/转换异常只打日志并置 `Preview.enabled=False`，
-   不影响识别、串口与闭环。
+2. **显示失败绝不升级**：任何绘制/转换异常只打日志并降级（先退"只显示原帧"，
+   再退"停用预览"），不影响识别、串口与闭环；显示线程**永不因绘制异常退出**。
 3. **停机失败必须回报**：`stop_motion` 返回 False 表示停机没成功，调用方必须终止决策链。
+
+两条时序约束（都是板上实测换来的）：
+
+- **标注绘制不能记在采集线程里**：30fps 下 `draw_result` + 激光面板在板上要 20~30ms，
+  记在采集线程会把 40fps 的相机循环压到 30fps 出头，等于让**每一帧出生就老 8~10ms**。
+  这些像素只给人看，所以在显示线程里画。
+- **跨线程只传"自有缓冲"**：`image2cv(copy=False)` 借的相机缓冲会被下一次 `read()` 覆写，
+  所以投递时要么由调用方保证所有权（`owned=True`，识别结果槽里的帧），要么本层拷一份。
 
 依赖方向：本层 import 轮询层（FrameRate）与算法层（deviation）；顶层不 import maix，
 `StepperLink.__init__` 里才 import —— 所以能在 PC 上用假链路跑回归。
@@ -1430,6 +1553,10 @@ __all__ = ["draw_result", "draw_laser_overlay", "PANEL_H", "display_result",
            "cmd_enable", "cmd_position", "cmd_stop_now", "frame_status",
            "estimate_move_seconds", "StepperLink", "stop_motion", "apply_commands"]
 
+# 显示线程的 CPU 预算：显示节拍周期不短于 SHOW_DUTY x 单帧绘制耗时（≈ 占用不超过半个核）。
+# 画得贵就自动刷稀（下限 config.SHOW_MIN_FPS），画得便宜就提速回 config.SHOW_FPS。
+SHOW_DUTY = 2.0
+
 # ------------------------------------------------------------------ 激光面板样式
 _PANEL_BG = (32, 32, 32)
 PANEL_LINE = 18
@@ -1442,6 +1569,17 @@ _LINK = (0, 160, 255)        # BGR 橙：光斑->靶心连线
 
 
 # ------------------------------------------------------------------ 画框
+_TEXT_W = {}          # 文字宽度缓存：BUILD_ID 整场会话不变，没必要每帧量一次（板上一次 ~1ms）
+
+
+def _text_width(text, scale, thickness=1):
+    width = _TEXT_W.get((text, scale, thickness))
+    if width is None:
+        width = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)[0][0]
+        _TEXT_W[(text, scale, thickness)] = width
+    return width
+
+
 def _draw_build(canvas, result, top_offset=0):
     """右上角打 BUILD_ID 短标识：不接串口也能确认板子上跑的是哪一版。
 
@@ -1457,13 +1595,16 @@ def _draw_build(canvas, result, top_offset=0):
     else:
         short = tag.split("-", 3)[-1] if tag.count("-") >= 3 else tag
     text = "v" + short
-    (tw, _th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, .38, 1)
-    cv2.putText(canvas, text, (max(4, canvas.shape[1] - tw - 8), 18 + top_offset),
+    cv2.putText(canvas, text, (max(4, canvas.shape[1] - _text_width(text, .38) - 8), 18 + top_offset),
                 cv2.FONT_HERSHEY_SIMPLEX, .38, (0, 220, 255), 1)
 
 
-def draw_result(gray, result, show_width=480, top_offset=0):
+def draw_result(gray, result, show_width=480, top_offset=0, canvas=None):
     """把一帧结果画成 BGR 画布。坐标一律按 scale 换算，文字仍报原图坐标。
+
+    `canvas` 给定时**就地画进它**（尺寸必须与缩放后的帧一致，否则退回自己分配）：
+    显示路径里画布本来就是每帧复用的一张，先 cvtColor 一张再拷过去等于每帧多付一次
+    900KB 的分配+拷贝（板上几毫秒）。
 
     配色语义（三条线各管一件事，别再混着画）：
         绿 2px   `detected_quad` —— 本帧**实际锁定**的轮廓，永远贴合画面里的边；
@@ -1476,7 +1617,11 @@ def draw_result(gray, result, show_width=480, top_offset=0):
     scale = min(1.0, float(show_width) / max(1, g.shape[1]))
     if scale < 1:
         g = cv2.resize(g, (int(round(g.shape[1] * scale)), int(round(g.shape[0] * scale))))
-    canvas = cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
+    if (canvas is not None and getattr(canvas, "ndim", 0) == 3 and canvas.shape[2] == 3
+            and canvas.shape[0] == g.shape[0] and canvas.shape[1] == g.shape[1]):
+        cv2.cvtColor(g, cv2.COLOR_GRAY2BGR, dst=canvas)
+    else:
+        canvas = cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
 
     if not result.get("valid"):
         reason = result.get("fail_reason") or result.get("stage") or "-"
@@ -1637,6 +1782,7 @@ class TouchButtons:
         self._down_at = 0.0
         self._flash = None
         self._flash_until = 0.0
+        self._label_size = {}          # 标签文字尺寸缓存：字体字号固定，量一次就够
 
     def _rects(self):
         gap, margin, height = 8, 8, 38
@@ -1675,22 +1821,35 @@ class TouchButtons:
             color = (45, 140, 45) if active else ((45, 45, 155) if name == 'stop' else (55, 55, 55))
             cv2.rectangle(canvas, (x, y), (x+w, y+h), color, -1)
             cv2.rectangle(canvas, (x, y), (x+w, y+h), (220, 220, 220), 1)
-            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, .48, 1)
+            size = self._label_size.get(label)
+            if size is None:
+                size = self._label_size[label] = cv2.getTextSize(
+                    label, cv2.FONT_HERSHEY_SIMPLEX, .48, 1)[0]
+            tw, th = size
             cv2.putText(canvas, label, (x+(w-tw)//2, y+(h+th)//2),
                         cv2.FONT_HERSHEY_SIMPLEX, .48, (255, 255, 255), 1, cv2.LINE_AA)
 
 
 class Preview:
-    """标注画面 →（letterbox）画布 → `display.show()`，show 跑在独立线程。
+    """标注画面 →（letterbox）画布 → `display.show()`，**绘制与上屏都在独立线程**。
 
     ★ 线程模型（时间轴 C）
-        主循环（生产者）  `render(view, ...)` —— letterbox 后把画布塞进"待上屏槽"就返回；
-        显示线程（消费者） `_show_loop()`     —— 取最新画布 → `show()` → 画布还回池子。
-        画布池固定 2 张：显示线程占 1 张、主线程画 1 张；两张都被占用时 `due()` 直接返回 False
-        （丢帧，不排队、不等待）。因此 **show() 再慢也只表现为预览掉帧**，绝不拖慢主循环、
-        识别线程与云台闭环。`SHOW_ASYNC=False` 时退回主循环内同步 `show()`。
+        主循环（生产者）  `submit(...)` —— 只把"该画什么"塞进待画槽就返回（最多一次 memcpy）；
+        显示线程（消费者） `_show_loop()` —— 取最新作业 → 标注 + letterbox → `show()` → 缓冲还池。
+        帧缓冲池固定 2 张：显示线程占 1 张、主循环占 1 张；两张都被占用时 `due()` 直接返回
+        False（丢帧，不排队、不等待）。因此 **画得慢、show 慢都只表现为预览掉帧**，绝不拖慢
+        采集、识别线程与云台闭环。`SHOW_ASYNC=False` 时退回主循环内同步绘制 + show。
 
-    尺寸口径（`render()` 里同时出现，最易混淆）：
+    为什么标注也搬进显示线程：`draw_result` + 激光面板在板上约 20~30ms，原先算在采集线程里，
+    把 40fps 的相机循环压到 30fps 出头，等于让**每一帧都变老 8~10ms**；这些像素只给人看。
+    搬走以后采集线程只剩 `read()` + 投递，循环周期回到相机周期 25ms。
+
+    失败策略（2026-11-30 那次整线程崩死的教训）：
+        · 标注绘制抛异常 → 记一次、降级为"只显示原帧 + 状态条"，**线程继续跑**；
+          画面不再有框，但绝不冻结，也不会把故障伪装成"识别慢"；
+        · `show()` 偶发失败 → 记一次并继续下一帧；连续失败超过 `SHOW_RETRY` 次才停用预览。
+
+    尺寸口径（`_paint` 里同时出现，最易混淆）：
         · display.width/height  —— 物理屏幕尺寸
         · render_width/height   —— 实际送去 show() 的**画布**尺寸（SHOW_WIDTH 限制）
     默认 `SHOW_WIDTH=0` ⇒ 画布 == 屏幕：`show()` 不再缩放。相机 640×480 与
@@ -1709,22 +1868,32 @@ class Preview:
         self.render_width = self.render_height = 0
         self.enabled = False                    # 显示是否可用；任何一步失败都置 False 并停用
         self.shown = 0                          # 已成功 show() 的帧数（disp 口径）
-        self.dropped = 0                        # 因显示线程忙而未画的帧数（丢帧，不排队）
+        self.dropped = 0                        # 因显示线程忙而未投递的帧数（丢帧，不排队）
         self.fps = 0.0
         self.low1 = 0.0
         self.rate = FrameRate()                 # 显示帧率（disp 口径，与识别帧率分开）
-        self._period = 1.0 / max(1, int(getattr(cfg, "SHOW_FPS", 15)))   # 显示节拍周期
+        self._period = 1.0 / max(1, int(getattr(cfg, "SHOW_FPS", 15)))   # 显示节拍周期（上限）
+        # 自适应降频：下限周期（不会比 SHOW_MIN_FPS 更慢，也不会比 SHOW_FPS 更快）
+        self._min_period = max(self._period, 1.0 / max(1, int(getattr(cfg, "SHOW_MIN_FPS", 15))))
+        self._paint_ewma = 0.0                  # 单帧标注绘制的滑动平均（ms），显示线程写、采集线程读
         self._t_show = -1e9                     # 下一次该画的时刻（固定时间轴）
-        self._canvas = None                     # 同步模式的单张画布
         self._show_times = []                   # 本日志窗口内的 show() 耗时样本（ms）
         self._show_max = 0.0
+        self._paint_times = []                  # 本日志窗口内的**标注绘制**耗时（显示线程内测）
+        self._paint_max = 0.0
         self._slow_warned = False               # "显示侧慢"告警只打一次，避免每 2s 刷屏
         # ---- 显示线程状态 ----
         self.async_show = bool(getattr(cfg, "SHOW_ASYNC", True))
-        self._cond = threading.Condition()      # 保护 _free / _pending / _pool / _stop
-        self._free = []                         # 空闲画布池
-        self._pending = None                    # 待上屏画布（只留最新一张）
-        self._pool = 0                          # 已分配画布数（上限 2，由 due() 保证）
+        self._cond = threading.Condition()      # 保护下面的槽位/池/计数
+        self._free = []                         # 空闲灰度帧缓冲池（跨线程唯一共享的大缓冲）
+        self._pool = 0                          # 已分配帧缓冲数（上限 2，由 due() 保证）
+        self._pending = None                    # 待绘制作业（只留最新一个）
+        self._canvas = None                     # 画布：**只在绘制线程内使用**，不需加锁
+        self._annotate = True                   # 标注绘制失败后置 False，降级为只显示原帧
+        self._paint_errors = 0
+        self._paint_count = 0
+        self._degraded_at = -1                  # 降级发生在第几帧（用于隔一会儿再试一次标注）
+        self._show_errors = 0
         self._stop = False
         self.thread = None
         self.buttons = None
@@ -1747,10 +1916,11 @@ class Preview:
             if hasattr(display, "set_trans_image_quality"):
                 display.set_trans_image_quality(int(getattr(cfg, "SHOW_JPEG_QUALITY", 70)))
             self.enabled = True
-            print("[preview] mode=%s screen=%dx%d canvas=%dx%d show_fps=%d stream=%s"
+            print("[preview] mode=%s screen=%dx%d canvas=%dx%d show_fps=%d~%d stream=%s"
                   % ("display-thread" if self.async_show else "sync-inprocess",
                      self.width, self.height, self.render_width, self.render_height,
-                     int(getattr(cfg, "SHOW_FPS", 30)), "on" if self.stream_on else "off"))
+                     int(getattr(cfg, "SHOW_MIN_FPS", 15)), int(getattr(cfg, "SHOW_FPS", 30)),
+                     "on" if self.stream_on else "off"))
             # ★ 开机探针：立刻量一次 show() 真实耗时。本地屏典型 1~5ms；若命中 MaixCDK 的
             #   "MaixVision 图传未就绪"分支，send_image() 会在 C++ 里**忙等 500ms 并空转 CPU**
             #   （见 MaixCDK components/vision/src/maix_image_trans.cpp），表现为 show 恒定
@@ -1777,58 +1947,131 @@ class Preview:
 
     # ------------------------------------------------------------------ 渲染
     def due(self, now):
-        """是否到了显示节拍**且**有画布可用；显示线程忙时返回 False（丢帧，绝不等待）。"""
-        if not self.enabled or float(now) < self._t_show:
-            return False
-        if not self.async_show:
-            return True
-        with self._cond:
-            if self._free or self._pool < 2:
-                return True
-        self.dropped += 1        # 节拍到了但两张画布都占用中 → 本帧不画（丢帧而非排队）
-        return False
+        """到显示节拍**且**有空帧缓冲 → True；节拍在这里推进，调用方随后必须 `submit()`。
 
-    def _take_canvas(self):
-        """取一张画布：同步模式复用固定那张；异步模式从池里取，池空则新分配（上限由 due 保证）。"""
-        need = (self.render_height, self.render_width)
-        if not self.async_show:
-            if self._canvas is None or self._canvas.shape[:2] != need:
-                self._canvas = np.empty((need[0], need[1], 3), np.uint8)
-            return self._canvas
+        显示线程忙（两张缓冲都占用）时返回 False：丢帧而不排队，绝不等待。
+        """
+        now = float(now)
+        if not self.enabled or now < self._t_show:
+            return False
+        if self.async_show:
+            with self._cond:
+                free = bool(self._free) or self._pool < 2
+            if not free:
+                self.dropped += 1
+                return False
+        # ★ 固定时间轴：节拍由"上次预期时刻 + 周期"推进，不随某次绘制/上屏变慢而后拖。
+        period = self._period_now()
+        if self._t_show < 0:
+            self._t_show = now + period
+        else:
+            skipped = max(1, int((now - self._t_show) / period) + 1)
+            self._t_show += skipped * period
+        return True
+
+    def _period_now(self):
+        """当前显示节拍周期：画得越贵越稀，但夹在 [SHOW_FPS 上限, SHOW_MIN_FPS 下限] 之间。
+
+        为什么要它：显示线程与识别线程抢的是同一个解释器。绘制一旦变贵（板上实测
+        paint 从 26.7ms 涨到 73.5ms），仍按 30fps 排节拍就等于让它吃满一个核，
+        识别被挤到 3fps——而画面 15fps 与 30fps 对操作者几乎没有区别。
+        """
+        if self._paint_ewma <= 0:
+            return self._period
+        target = SHOW_DUTY * self._paint_ewma / 1000.0
+        return min(max(self._period, target), self._min_period)
+
+    def _take_frame(self, shape):
+        """取一张灰度帧缓冲（池上限 2）；池空且已分配满返回 None（调用方按丢帧处理）。
+
+        只有采集线程会取、也只有它还池；显示线程只做还池（append）。仍然与 `_release`
+        共用同一把条件锁，把"池子计数"这件事收在一个临界区里——这类竞态一旦漏掉，
+        表现是"画面莫名少一块"或"预览越跑越慢"，比崩溃更难查。
+        """
+        need = (int(shape[0]), int(shape[1]))
         with self._cond:
-            if self._free:
-                return self._free.pop()
+            for i in range(len(self._free) - 1, -1, -1):
+                if self._free[i].shape[:2] == need:
+                    return self._free.pop(i)
             if self._pool >= 2:
                 return None
             self._pool += 1
-        return np.empty((need[0], need[1], 3), np.uint8)
+        return np.empty(need, np.uint8)
 
-    def render(self, view, now, status=""):
-        """把标注后的 `view`（任意尺寸）letterbox 到画布、叠状态条，然后交给显示线程。"""
+    def _canvas_for(self):
+        """画布只在绘制线程里用（同步模式就是主线程），所以单张复用即可，无需池。"""
+        need = (self.render_height, self.render_width)
+        if self._canvas is None or self._canvas.shape[:2] != need:
+            self._canvas = np.empty((need[0], need[1], 3), np.uint8)
+        return self._canvas
+
+    def submit(self, frame, result, laser, age, fps, status, now, owned=False, use_raw=False):
+        """采集线程入口：只投递"该画什么"，标注/缩放/上屏全在显示线程完成。
+
+        `frame` 是这一帧要画在底下的灰度图：`owned=True` 表示它归调用方所有
+        （识别结果槽里那份，本帧不会再被改写），可以直接借用；否则本层当场拷一份
+        ——`image2cv(copy=False)` 借的相机缓冲下一次 `read()` 就会被覆写。
+        作业里记的是"这块缓冲要不要还池"（pooled），与"谁拥有它"是两件事。
+        """
         if not self.enabled:
             return
-        now = float(now)
-        # ★ 固定时间轴限频：节拍由"上一次预期时刻 + 周期"推进，而不是"show 完成后再等一周期"。
-        #   好处：即使某次 show() 慢，也不会让后续节拍越拖越后；已经错过的节拍一次性跳过。
-        if self._t_show < 0:
-            self._t_show = now + self._period
-        else:
-            skipped = max(1, int((now - self._t_show) / self._period) + 1)
-            self._t_show += skipped * self._period
-        canvas = self._take_canvas()
-        if canvas is None:
-            self.dropped += 1
+        pooled = False
+        if self.async_show and not owned:
+            buf = self._take_frame(frame.shape)
+            if buf is None:
+                self.dropped += 1
+                return
+            np.copyto(buf, frame)                # 采集线程只付这一次 memcpy
+            frame, pooled = buf, True
+        job = (frame, pooled, result, laser, age, fps, status, float(now), use_raw)
+        if self.async_show:
+            self._publish(job)
             return
-        # ---- letterbox：等比缩放 + 居中，两侧留黑边，绝不拉伸（保持几何不变形）----
-        vh, vw = view.shape[:2]
-        rw, rh = self.render_width, self.render_height
-        scale = min(rw / float(vw), rh / float(vh))         # 取两轴较小比例 → 完整装入
-        nw, nh = max(1, int(round(vw * scale))), max(1, int(round(vh * scale)))
-        ox, oy = (rw - nw) // 2, (rh - nh) // 2             # 居中偏移
-        if (nw, nh) != (rw, rh):
-            canvas[:] = 0                                   # 只有真存在黑边时才需要刷黑背景
-        canvas[oy:oy + nh, ox:ox + nw] = (
-            view if (nw, nh) == (vw, vh) else cv2.resize(view, (nw, nh)))
+        keep = True                              # 同步模式：就在主循环里画 + 上屏
+        try:
+            canvas = self._paint(job)
+            keep = canvas is None or self._do_show(canvas)
+        finally:
+            self._release(job)
+        if not keep:
+            self.enabled = False
+
+    def _publish(self, job):
+        """投递一个"待绘制 + 上屏"作业；只留最新一个，旧的退回池（丢帧）。"""
+        with self._cond:
+            stopping = self._stop
+            if stopping:
+                stale = job
+            else:
+                stale, self._pending = self._pending, job
+                self._cond.notify()
+        if stale is not None:
+            if not stopping:
+                self.dropped += 1
+            self._release(stale)
+
+    def _release(self, job):
+        """把作业里的帧缓冲还池（`pooled=False` 的帧归调用方，不还）。"""
+        if not job[1]:
+            return
+        with self._cond:
+            self._free.append(job[0])
+
+    def _blit(self, view, canvas, status, now):
+        """等比缩放 + 居中（不拉伸），叠状态条与触摸按钮。
+
+        `view is canvas` 表示标注已经就地画进画布（尺寸必然一致），这时整幅拷贝可以整段跳过。
+        """
+        if view is not canvas:
+            vh, vw = view.shape[:2]
+            rw, rh = self.render_width, self.render_height
+            scale = min(rw / float(vw), rh / float(vh))     # 取两轴较小比例 → 完整装入
+            nw, nh = max(1, int(round(vw * scale))), max(1, int(round(vh * scale)))
+            ox, oy = (rw - nw) // 2, (rh - nh) // 2         # 居中偏移
+            if (nw, nh) != (rw, rh):
+                canvas[:] = 0                               # 只有真存在黑边时才需要刷黑背景
+            canvas[oy:oy + nh, ox:ox + nw] = (
+                view if (nw, nh) == (vw, vh) else cv2.resize(view, (nw, nh)))
         if status:
             # 左下角状态串（aim 状态机名 / HOLD / FAULT）。
             status_y = self.render_height - (58 if self.buttons is not None else 8)
@@ -1836,24 +2079,58 @@ class Preview:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
         if self.buttons is not None:
             self.buttons.draw(canvas, now)
-        if self.async_show:
-            self._publish(canvas)                            # 投递即返回：show 交给显示线程
-        else:
-            self._do_show(canvas)
 
-    def _publish(self, canvas):
-        """把画布放进"待上屏槽"（只留最新一张）并唤醒显示线程；主循环不等它。"""
+    def _paint(self, job):
+        """显示线程里真正的绘制：标注 → letterbox → 画布。返回画布；异常交调用方降级。"""
+        frame, _pooled, result, laser, age, fps, status, now, use_raw = job
+        started = self._clock.perf_counter()
+        self._paint_count += 1
+        if not self._annotate:
+            # 每隔 SHOW_PAINT_RETRY 帧给标注一次机会：当初若是"某一帧数据怪"导致的崩溃，
+            # 这里能自己恢复；若是稳定的 bug，就再降级一次，只丢这一帧的标注。
+            retry = int(getattr(self.cfg, "SHOW_PAINT_RETRY", 0))
+            if retry > 0 and self._paint_count - self._degraded_at >= retry:
+                self._annotate = True
+        canvas = self._canvas_for()
+        if self._annotate:
+            # 画布与相机帧同尺寸（SHOW_WIDTH=0 的默认情形）时就地画，省一次整幅分配+拷贝。
+            target = (canvas if (frame.shape[0] == canvas.shape[0]
+                                 and frame.shape[1] == canvas.shape[1]) else None)
+            view = draw_result(frame, result, self.render_width,
+                               top_offset=PANEL_H if laser else 0, canvas=target)
+            if laser is not None:
+                draw_laser_overlay(view, laser, result,
+                                   min(1., self.render_width / float(frame.shape[1])),
+                                   use_raw=use_raw)
+            # Keep the performance line above Preview's bottom status line.
+            cv2.putText(view, 'disp %.1f low1 %.1f det %.1f age %.0fms' %
+                        (self.fps, self.low1, fps, age * 1000),
+                        (8, view.shape[0]-30), cv2.FONT_HERSHEY_SIMPLEX, .40, (0, 255, 255), 1)
+        else:
+            # 降级：只贴原帧。灰度帧先转 BGR（画布是 3 通道）。
+            view = frame if frame.ndim == 3 else cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+        self._blit(view, canvas, status, now)
+        ms = (self._clock.perf_counter() - started) * 1000.0
         with self._cond:
-            if self._stop:
-                return
-            if self._pending is not None:
-                self._free.append(self._pending)             # 上一张还没上屏 → 退回池（丢帧）
-                self.dropped += 1
-            self._pending = canvas
-            self._cond.notify()
+            self._paint_times.append(ms)
+            if ms > self._paint_max:
+                self._paint_max = ms
+        # 一阶滑动平均：单帧抖动不该让节拍跳来跳去
+        self._paint_ewma = ms if self._paint_ewma <= 0 else (0.8 * self._paint_ewma + 0.2 * ms)
+        return canvas
+
+    def _degrade(self, exc):
+        """标注绘制出错：降级为"只显示原帧"，线程继续。——画不出框也比画面冻结强。"""
+        self._paint_errors += 1
+        self._degraded_at = self._paint_count
+        if self._annotate:
+            self._annotate = False
+            print('[preview] 标注绘制失败，降级为只显示原帧（画面不冻结）: %s' % exc)
+        else:
+            print('[preview] 原帧上屏失败，丢掉本帧: %s' % exc)
 
     def _show_loop(self):
-        """显示线程主体：取最新画布 → show() → 画布还池。**慢也只慢自己**。"""
+        """显示线程主体：取最新作业 → 绘制 → show() → 缓冲还池。**慢也只慢自己**。"""
         try:
             from maix import image as maix_image
         except Exception as exc:
@@ -1866,13 +2143,24 @@ class Preview:
                     self._cond.wait(timeout=0.02)            # 20ms 轮询，保证 stop 能被及时看到
                 if self._stop:
                     return
-                canvas, self._pending = self._pending, None
+                job, self._pending = self._pending, None
+            if job is None:
+                continue
+            try:
+                canvas = self._paint(job)
+            except Exception as exc:
+                self._degrade(exc)
+                try:
+                    canvas = self._paint(job)                # 降级后重画（此时只贴原帧）
+                except Exception as exc2:
+                    print("[preview] 降级绘制也失败，丢掉本帧: %s" % exc2)
+                    canvas = None
+            finally:
+                self._release(job)
             if canvas is None:
                 continue
             if not self._do_show(canvas, maix_image):
-                return                                       # show 已失败并停用显示 → 线程退出
-            with self._cond:
-                self._free.append(canvas)
+                return                                       # 连续 show 失败 → 停用显示并退出
 
     def _probe_show(self):
         """开机量一次 show() 耗时，判定显示链路是否健康；返回毫秒（探针失败返回 -1）。
@@ -1907,7 +2195,12 @@ class Preview:
         print("[preview] show slow: p95=%.0fms；检查本地屏驱动和 SDK 的图传对象缓存。" % p95)
 
     def _do_show(self, canvas, maix_image=None):
-        """真正调用 display.show()，记耗时/帧率；失败即停用显示（不影响识别/闭环）。返回是否成功。"""
+        """真正调用 display.show()，记耗时/帧率。返回 True = 继续跑，False = 放弃显示。
+
+        偶发一次 show 失败**不停用显示**（一帧丢掉而已，画面下一帧就回来）；
+        连续失败超过 `SHOW_RETRY` 次才认定显示链路坏了并退出线程——这样"显示偶发故障"
+        不会伪装成"识别停摆"。失败只影响预览，不影响识别、串口与闭环。
+        """
         t0 = self._clock.perf_counter()
         try:
             if maix_image is None:
@@ -1915,9 +2208,17 @@ class Preview:
             # bgr=True：cv2 是 BGR 序；copy=True：交给显示的必须是独立缓冲。
             self.display.show(maix_image.cv2image(canvas, bgr=True, copy=True))
         except Exception as exc:
+            self._show_errors += 1
+            limit = int(getattr(self.cfg, "SHOW_RETRY", 5))
+            if self._show_errors <= limit:
+                print("[preview] show 失败第 %d/%d 次，继续重试: %s"
+                      % (self._show_errors, limit, exc))
+                return True
             self.enabled = False
-            print("[preview] show 失败，停用显示: %s" % exc)
+            print("[preview] show 连续失败 %d 次，停用显示（识别/闭环继续）: %s"
+                  % (self._show_errors, exc))
             return False
+        self._show_errors = 0
         ms = (self._clock.perf_counter() - t0) * 1000.0
         if self.stream_obj is not None:
             try:
@@ -1945,6 +2246,19 @@ class Preview:
             return 0.0, 0.0, worst, 0
         arr = np.asarray(times, dtype=np.float64)
         return float(arr.mean()), float(np.percentile(arr, 95)), worst, len(times)
+
+    def take_paint_stats(self):
+        """取走并清空本窗口的**标注绘制**耗时 → (avg, max, n)，单位 ms。
+
+        绘制已经不在采集线程里，所以这个数只能在这里读：它说明"采集线程的 draw 变小"
+        到底是搬走了、还是根本没人画。
+        """
+        with self._cond:
+            times, worst = self._paint_times, self._paint_max
+            self._paint_times, self._paint_max = [], 0.0
+        if not times:
+            return 0.0, worst, 0
+        return float(np.mean(times)), worst, len(times)
 
     def close(self):
         """先停显示线程（等它把当前一次 show 做完）再关 Display —— 顺序反了会并发操作显示。"""
@@ -2037,8 +2351,13 @@ def apply_commands(link, aim, commands, now, acc_track):
 def perf_line(build_id, capture_fps, display_fps, display_low1, vision_fps,
                result, read_avg, draw_avg, loop_avg,
                show_avg, show_p95, show_max, show_n,
-               age_s, shown, drop_show, drop_vision, detector_result=None):
-    """拼装 [perf] 行。三路 fps 是**不同**口径：眼睛看到的看 disp，识别吞吐看 detect_fps。"""
+               age_s, shown, drop_show, drop_vision, detector_result=None,
+               paint_avg=0.0):
+    """拼装 [perf] 行。三路 fps 是**不同**口径：眼睛看到的看 disp，识别吞吐看 detect_fps。
+
+    `draw` = 采集线程为显示付的时间（现在只剩一次投递）；`paint` = 显示线程里的标注绘制。
+    两者相加才是"画这一帧的总成本"——分开记才能证明它搬走了、而不是少画了。
+    """
     det = result if detector_result is None else detector_result
     fail_stage = det.get("fail_stage")
     fail_tag = "-" if not fail_stage else "%s/%s" % (fail_stage, det.get("fail_reason", "-"))
@@ -2049,28 +2368,28 @@ def perf_line(build_id, capture_fps, display_fps, display_low1, vision_fps,
             split.get("prep", 0.0), split.get("comp", 0.0), split.get("quad", 0.0))
     return ("[perf] %s capture=%.1f disp=%.1f low1=%.1f detect_fps=%.1f "
             "valid=%s stage=%s | read=%.1f draw=%.1f loop=%.1f ms | "
-            "show avg=%.1f p95=%.1f max=%.1fms n=%d | "
+            "show avg=%.1f p95=%.1f max=%.1fms n=%d paint=%.1f | "
             "age=%.0fms shown=%d drop(show)=%d drop(vision)=%d" %
             (build_id, capture_fps, display_fps, display_low1, vision_fps,
              result.get("valid", False), result.get("stage"),
              read_avg, draw_avg, loop_avg,
-             show_avg, show_p95, show_max, show_n,
+             show_avg, show_p95, show_max, show_n, paint_avg,
              age_s * 1000, shown, drop_show, drop_vision)) + (
-            " det_valid=%s det_stage=%s det_ms=%.1f det_masks=%d det_fail=%s det_props=%d det_band=%d" %
+            " det_valid=%s det_stage=%s det_ms=%.1f det_masks=%d det_fail=%s det_props=%d det_band=%d"
+            " det_vfy=%d det_trunc=%d" %
             (det.get("valid", False), det.get("stage"), det.get("detector_ms", 0.),
              det.get("masks", 0), fail_tag, det.get("proposals", 0),
-             int((det.get("band") or {}).get("contrast") or 0))) + split_tag
+             int((det.get("band") or {}).get("contrast") or 0), det.get("verifies", 0),
+             int(bool(det.get("truncated"))))) + split_tag
 
-def draw_preview(cfg, preview, gray, result, laser, age, fps, status, now):
-    view = draw_result(gray, result, preview.render_width, top_offset=PANEL_H if laser else 0)
-    if laser is not None:
-        draw_laser_overlay(view, laser, result,
-                           min(1., preview.render_width/float(gray.shape[1])),
-                           use_raw=cfg.AIM_USE_RAW)
-    # Keep the performance line above Preview's bottom status line.
-    cv2.putText(view, 'disp %.1f low1 %.1f det %.1f age %.0fms' % (preview.fps, preview.low1, fps, age*1000),
-                (8, view.shape[0]-30), cv2.FONT_HERSHEY_SIMPLEX, .40, (0, 255, 255), 1)
-    preview.render(view, now, status=status)
+def draw_preview(cfg, preview, gray, result, laser, age, fps, status, now, owned=False):
+    """采集线程入口：**只投递**，标注/letterbox/show 全在显示线程（时间轴 C）。
+
+    这里不再碰一个像素，所以 `[perf] draw=` 从 20~30ms 掉到一次投递（≤1ms）。
+    真正的绘制代价在 `[perf] paint=`（显示线程内测）。
+    """
+    preview.submit(gray, result, laser, age, fps, status, now,
+                   owned=owned, use_raw=cfg.AIM_USE_RAW)
 '''
 
 # ===== vision.logic  (vision/logic.py) =====
@@ -2115,7 +2434,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.0.0-2026-11-24"
+BUILD_ID = "2.4.0-2026-12-05"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -2227,6 +2546,15 @@ class RectangleCenterDetector:
         self._sample_t = np.linspace(0.12, 0.88, max(6, self.edge_samples), dtype=np.float32)
         self._profile_cache = {}
         self._offset_cache = {}
+        # 上一帧胜出的"纸面横放/竖放"物理解释：跟踪态先试它，通过就不再试另一种。
+        self._layout = None
+        self._layout_kept = 0     # 命中上帧解释（少做一次体检）的次数，排障用
+        self._profiles = 0        # 本帧真正做过的带宽体检次数（= 单应 + 采样次数）
+        # 丢锁后重搜的调度状态：一帧最多一条重搜路径 + 单帧时间预算。
+        self._budget_ms = float(getattr(config, "SEARCH_BUDGET_MS", 150.0))
+        self._truncated = False   # 本帧是否因为预算提前收手（下一帧换另一种阈值优先试）
+        self._adaptive_first = False
+        self._mode_first = None   # 本帧先试的阈值档（otsu / adaptive），排障用
         self.last_stages = {}
         self.last = None
         self.reset()
@@ -2235,6 +2563,7 @@ class RectangleCenterDetector:
         """清空跟踪与平滑状态。换靶/重开一题/独立图片之间必须调用。"""
         self._track = None
         self._smooth = None
+        self._layout = None
         self._frame = 0
         self._search_count = 0
         self._threshold_count = 0
@@ -2278,6 +2607,7 @@ class RectangleCenterDetector:
         if (mapped[..., 0].min() < 0 or mapped[..., 1].min() < 0 or
                 mapped[..., 0].max() >= gw - 1 or mapped[..., 1].max() >= gh - 1):
             return None
+        self._profiles += 1
         values = sample_points(gray, mapped).astype(np.float32)
         # 暗带两点取最大值：显示器窄边框的第二点可能已经跨进亮屏，取大值即判它不达标。
         dark = np.maximum(values[:, :, 0], values[:, :, 1])
@@ -2294,7 +2624,13 @@ class RectangleCenterDetector:
                     min_contrast=float(contrast.min()))
 
     def _verify(self, gray, q, kind):
-        """把提案四边形当作物理解释一遍：带宽、亮度、覆盖率、内外框都自洽才算通过。"""
+        """把提案四边形当作物理解释一遍：带宽、亮度、覆盖率、内外框都自洽才算通过。
+
+        纸面横放/竖放两种解释都要试——强透视会让图像边长次序反转。但**上帧胜出的那种
+        先试，通过就不再试另一种**：跟踪态绝大多数帧的物理解释不变，省掉一次单应 +
+        带宽采样（板上约 9ms，占跟踪帧成本的 1/4）。判据本体一个都没动：仍是同一套
+        带宽/亮度/覆盖率门，只是不再对同一条边做第二遍体检。
+        """
         q = order_quad(q)
         if not self._valid_quad(q, gray.shape):
             return None
@@ -2303,7 +2639,11 @@ class RectangleCenterDetector:
         if not (self.aspect_min <= _aspect_py(q) <= self.aspect_max):
             return None
         best = None
-        for width, height in self._physical_layouts(q):
+        layouts = self._physical_layouts(q)
+        cached = self._layout
+        if cached is not None and cached in layouts:
+            layouts = (cached,) + tuple(item for item in layouts if item != cached)
+        for width, height in layouts:
             evidence = self._profile(gray, q, kind, width, height)
             if evidence is None:
                 continue
@@ -2318,6 +2658,11 @@ class RectangleCenterDetector:
                         min_contrast=evidence["min_contrast"], coverage=evidence["coverage"])
             if best is None or item["score"] > best["score"]:
                 best = item
+            if (width, height) == cached:
+                self._layout_kept += 1
+                break                    # 与上帧同一解释且已通过 -> 另一种不必再试
+        if best is not None:
+            self._layout = (best["width_mm"], best["height_mm"])
         return best
 
     def _refine(self, gray, q, kind, radius):
@@ -2365,8 +2710,13 @@ class RectangleCenterDetector:
         return refined if self._valid_quad(refined, gray.shape) else None
 
     def _candidate_quads(self, mask):
-        """暗块外轮廓（outer）+ 亮面补集轮廓（inner）都做提案，去重后按面积取前 N。"""
-        h, w = mask.shape
+        """暗块外轮廓（outer）+ 亮面补集轮廓（inner）都做提案，去重后按面积取前 N。
+
+        ★ 这一层**不按时间截断**：`findContours` 的检索顺序是空间顺序，砍尾巴等于每帧
+        都从左上角开始砍掉后半幅，下一帧还是同一刀——目标可能永远轮不到，那是识别退化。
+        单帧预算只作用在它后面（候选验证、第二档阈值）。这一层真正的贵点是每条轮廓两次
+        图像库调用（boundingRect + contourArea），要提速应改这里，但要单独一轮、单独验。
+        """
         min_area = max(self.min_contour_area, mask.size * self.min_area_ratio)
         max_area = mask.size * self.max_area_ratio
         candidates = []
@@ -2406,7 +2756,16 @@ class RectangleCenterDetector:
         return sorted(unique, key=lambda item: item[2], reverse=True)[:self.max_candidates]
 
     def _scan(self, gray, roi=None):
-        """在 roi（或整幅）里做一次"降采样 → 阈值 → 提案 → 验证 → 精修"。"""
+        """在 roi（或整幅）里做一次"降采样 → 阈值 → 提案 → 验证 → 精修"。
+
+        单帧时间预算（`SEARCH_BUDGET_MS`）只约束"这一帧还继续验不验"：到点就收手并记
+        `truncated`，绝不放宽带宽/亮度/覆盖率/形状门。**提案阶段（轮廓遍历）不截断**，
+        所以候选集与不加预算时完全一致；被截掉的只是尾部候选的"体检"。
+        真目标通常按面积排在最前面，早就验完了。
+        """
+        deadline = None
+        if self._budget_ms > 0:
+            deadline = time.perf_counter() + self._budget_ms / 1000.0
         x, y, w, h = roi if roi is not None else (0, 0, gray.shape[1], gray.shape[0])
         crop = gray[y:y + h, x:x + w]
         if crop.size == 0:
@@ -2420,8 +2779,20 @@ class RectangleCenterDetector:
         # 先全局 Otsu；本次扫描没有确认目标才退化到局部阈值。不做阈值扫描、不做全图 Hough。
         otsu, otsu_mask = cv2.threshold(small, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
         self._timing["prep"] += (time.perf_counter() - started) * 1000.0
-        for mode in ("otsu", "adaptive"):
+        # 上一帧没机会跑自适应阈值的话，这一帧先试它：预算不能把退路永久饿死。
+        modes = ("adaptive", "otsu") if self._adaptive_first else ("otsu", "adaptive")
+        self._adaptive_first = False
+        self._mode_first = modes[0]
+        ran_adaptive = False
+        has_adaptive = "adaptive" in modes
+        for mode in modes:
+            if deadline is not None and time.perf_counter() > deadline:
+                self._truncated = True
+                self._adaptive_first = has_adaptive and not ran_adaptive
+                break
             started = time.perf_counter()
+            if mode == "adaptive":
+                ran_adaptive = True
             if mode == "otsu":
                 mask = otsu_mask
                 threshold = int(otsu)
@@ -2439,6 +2810,10 @@ class RectangleCenterDetector:
             self._proposals += len(proposals)
             self._timing["prep"] += (time.perf_counter() - started) * 1000.0
             for q, kind, _area in proposals:
+                if deadline is not None and time.perf_counter() > deadline:
+                    self._truncated = True
+                    self._adaptive_first = has_adaptive and not ran_adaptive
+                    return None
                 q = q * xy_scale + origin
                 started = time.perf_counter()
                 verified = self._verify(gray, q, kind)
@@ -2482,23 +2857,34 @@ class RectangleCenterDetector:
         g = to_gray_frame(gray)
         self._frame += 1
         self._search_count = self._threshold_count = self._proposals = 0
+        self._profiles = 0
+        self._truncated = False
+        scanned = False          # 本帧已经跑过一条重搜路径（ROI 或全图），不再跑第二条
         self._timing = dict(prep=0.0, comp=0.0, quad=0.0)
         candidate, search_mode = None, None
         if self._track is not None and g.size:
             old_q, kind = self._track["detected_quad"], self._track["kind"]
+            # 跟踪态也要有分项计时：否则 [perf] 里 det_split 恒为 0，等于盲调。
+            t_stage = time.perf_counter()
             q = self._refine(g, old_q, kind, self.track_radius)
+            self._timing["quad"] += (time.perf_counter() - t_stage) * 1000.0
             if q is not None:
+                t_stage = time.perf_counter()
                 candidate = self._verify(g, q, kind)
+                self._timing["comp"] += (time.perf_counter() - t_stage) * 1000.0
             if candidate is not None:
                 search_mode = "track"
             else:
                 # 预测 ROI 内重搜一次；同一帧内完成，不拿上一帧的角点冒充本帧测量。
+                # 掉锁那一帧最容易出尖峰：refine/verify/ROI/全图四份班排在同一帧里。
+                # 这里定死"一帧最多一条重搜路径"——ROI 扫过就不再全图。
                 roi = self._search_roi(g)
                 if roi is not None:
+                    scanned = True
                     candidate = self._scan(g, roi)
                     if candidate is not None:
                         search_mode = "roi_search"
-        if candidate is None and g.size:
+        if candidate is None and g.size and not scanned:
             candidate = self._scan(g)
             if candidate is not None:
                 search_mode = "full_search"
@@ -2524,7 +2910,8 @@ class RectangleCenterDetector:
                               self._smooth[1] + alpha * (raw[1] - self._smooth[1]))
                 self._smooth = smooth
                 result = self._make_result(candidate, raw, smooth, search_mode)
-        result.update(masks=1, proposals=self._proposals, search_count=self._search_count,
+        result.update(masks=1, proposals=self._proposals, verifies=self._profiles,
+                      truncated=self._truncated, search_count=self._search_count,
                       threshold=self._threshold_count, reject=dict(proposals=self._proposals),
                       t_ms=dict(self._timing), build=BUILD_ID)
         self.last = finish_result(result, ts,
@@ -3307,7 +3694,21 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
     poller = FramePoller(cam, image, getattr(cfg, 'LENS_CORR', False),
                          getattr(cfg, 'LENS_STRENGTH', 1.5), clock)
     buttons = state.get('buttons')
+    # ★ 采集节拍：相机实际出帧率可能高于 CAMERA_FPS（实测 60fps），循环一旦不受限，
+    #   每一轮都会在 cam.read() 里阻塞等新帧，并把同样的拷贝/投递做满 60 次/秒。
+    #   这里按 CAPTURE_MAX_FPS 排节拍：睡够再去 read，帧一定已经就绪，read 不再阻塞。
+    #   `loop=` 从 sleep 之后开始计，量到的仍是"真正干活的时间"。
+    cap_fps = float(getattr(cfg, 'CAPTURE_MAX_FPS', 0) or 0)
+    interval = (1.0 / cap_fps) if cap_fps > 0 else 0.0
+    next_at = clock.perf_counter()
     while not app.need_exit():
+        if interval > 0:
+            now0 = clock.perf_counter()
+            if next_at > now0:
+                time.sleep(min(interval, next_at - now0))
+            else:
+                next_at = now0          # 落后了就重新对齐，不追帧
+            next_at += interval
         started = clock.perf_counter()
         if buttons is not None:
             action = buttons.poll(started)
@@ -3331,8 +3732,11 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
         if preview.due(now):
             t_draw = clock.perf_counter()
             try:
-                draw_preview(cfg, preview, aligned_frame(snapshot, gray, result), result,
-                              laser, age, fps, snapshot['status'] if snapshot else 'waiting', now)
+                # 这里只投递（≤1ms）；标注/letterbox/show 都在显示线程，见 output.Preview。
+                view = aligned_frame(snapshot, gray, result)
+                draw_preview(cfg, preview, view, result, laser, age, fps,
+                             snapshot['status'] if snapshot else 'waiting', now,
+                             owned=view is not gray)
             except Exception as exc:
                 # 绘制/转换错误属于显示，绝不能升级成电机错误。
                 preview.enabled = False
@@ -3344,13 +3748,14 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
             capture_fps, _ = capture_rate.values(now)
             display_fps, low1 = preview.rate.values(now)
             avg, p95, worst, n = preview.take_show_stats()
+            paint_avg = preview.take_paint_stats()[0]
             mean = lambda values: float(np.mean(values)) if values else 0.
             loop_avg = mean(loop_times)
             detector_result = snapshot.get('detector_result', snapshot['result']) if snapshot else {}
             print(perf_line(build_id, capture_fps, display_fps, low1, fps, result,
                              mean(read_times), mean(draw_times), loop_avg, avg, p95, worst, n, age,
                              preview.shown, preview.dropped, worker.dropped,
-                             detector_result=detector_result))
+                             detector_result=detector_result, paint_avg=paint_avg))
             metrics = worker.metrics(now)
             print('[throughput] valid_fps=%.1f valid_low1=%.1f worker_p95=%.1fms' %
                   (metrics['valid_fps'], metrics['valid_low1'], metrics['worker_p95_ms']))
@@ -3422,7 +3827,8 @@ def run():
               (BUILD_ID, cfg.SEARCH_WIDTH, cfg.BLACK_FRAME_MM, cfg.EDGE_SAMPLES,
                cfg.REFINE_RADIUS, cfg.TRACK_RADIUS, preview.render_width, cfg.SHOW_FPS))
         print('[preview] async=%s canvas=%dx%d' % (cfg.SHOW_ASYNC, preview.render_width, preview.render_height))
-        print('[vision] latest-frame worker=%s max_result_age=%.0fms' % (cfg.VISION_ASYNC, cfg.RESULT_MAX_AGE_S*1000))
+        print('[vision] latest-frame worker=%s max_result_age=%.0fms capture_max_fps=%d'
+              % (cfg.VISION_ASYNC, cfg.RESULT_MAX_AGE_S*1000, int(getattr(cfg, 'CAPTURE_MAX_FPS', 0))))
         _capture_loop(cfg, clock, app, image, state, BUILD_ID)
     finally:
         _release(state)

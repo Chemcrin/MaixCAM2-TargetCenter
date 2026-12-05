@@ -40,7 +40,7 @@ vision/poll.py       ① 轮询层：取帧 → 灰度、帧率计、识别线�
 vision/algo.py       ② 算法层：纯函数（几何 / 采样模板 / 四边形判据 / 偏差）
 vision/logic.py      ③ 逻辑层：结果契约 + 检测器（提案-验证-精修） + 闭环决策 + 主循环
 vision/output.py     ④ 执行层：绘制 + 激光面板 + 显示线程（时间轴 C）+ 下发入口
-vision/zdt.py        ④b 驱动层：张大头 ZDT 协议帧 + 双串口链路（使能 / 转动 / 停止 / 读回）
+vision/zdt.py        ④b 驱动层：张大头 ZDT 协议帧 + 单总线双轴链路（使能 / 转动 / 停止 / 读回）
 tools/               门禁与 PC 复现脚本：check_app / check_pc / build_single / run_pc（不进应用包）
 ```
 
@@ -113,12 +113,12 @@ tools/               门禁与 PC 复现脚本：check_app / check_pc / build_si
 | 环节 | 位置 | 关键设计 |
 |---|---|---|
 | 协议帧 | `zdt.cmd_*` | 0x6B 校验、大端参数、0xFD 相对位置；纯函数可逐字节回归 |
-| 双串口链路 | `zdt.StepperLink` | 非阻塞收发 + ACK/E2 看门狗（**按轴独立武装**） |
+| 单总线链路 | `zdt.StepperLink` | 两轴并联同一路 UART，帧头地址决定归属；非阻塞收发 + ACK/E2 看门狗（**按轴独立武装**）；撞地址拒绝开总线 |
 | 闭环 | `logic.GimbalAim` | 脉冲 = 误差px × `PULSE_PER_PX` × `GAIN`；死区/限幅/离群拒收/发散看护 |
 | 速度曲线 | `logic.GimbalAim._speed` → `zdt.speed_profile` | 误差大走得快、误差小走得慢；一条指令一次加速—匀速—减速 |
 | 仲裁与下发 | `logic.VisionControl` → `output.apply_commands` | 串口唯一所有者；停机失败立即终止决策链 |
 
-轴映射与方向的**实机定案**（哪个串口是 yaw、正方向朝哪、pinmap 注意事项）
+轴映射与方向的**实机定案**（两轴共用哪个串口、各自 ID、正方向朝哪、pinmap 注意事项）
 见仓库根 `AGENTS.md` §2——接错轴闭环必发散，动硬件前先读那张表。
 
 屏幕底部提供 `TEST`、`SEARCH`、`STOP` 触屏按钮。`TEST` 以 `SELF_TEST_ANGLE_DEG`

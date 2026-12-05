@@ -10,23 +10,23 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-05 18:32:30
-    config.py                    sha1=1cc0c5c96d60
+生成时间：2026-12-05 19:06:38
+    config.py                    sha1=afb5a801ec7d
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=7b8df44fb443
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=a4578a955777
-    vision/logic.py              sha1=ee9184886961
+    vision/logic.py              sha1=67716660ea00
     vision/maixvision_stream.py  sha1=c30d784f26a0
     vision/output.py             sha1=313b25edbe8d
     vision/poll.py               sha1=992056fd530e
-    vision/zdt.py                sha1=e50382172f2d
+    vision/zdt.py                sha1=93dfb05a8fbd
 """
 
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': '1cc0c5c96d60f9f240aade41090680cd77260482', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': 'e50382172f2d8b2c183e856fe0fe5bcbb5a9c907', 'vision/output.py': '313b25edbe8da480697c424be8d5a055c5943e3d', 'vision/logic.py': 'ee9184886961c77c1e475ef1d8b4d39718d9d695', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': 'afb5a801ec7d7ade04b7a44541a238776a5f4a57', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '93dfb05a8fbd34064e298d5bff04693af206544f', 'vision/output.py': '313b25edbe8da480697c424be8d5a055c5943e3d', 'vision/logic.py': '67716660ea00bfce5a162c9b814ca12277947ce4', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -76,16 +76,23 @@ class Config:
     OPENCV_THREADS = 1
     LOG_INTERVAL = 2.0
 
-    # ---- 双 ZDT 云台链路（轴映射 2026-10-09 实测定案，见 AGENTS.md §2）----
-    #   yaw   = UART2 / B0,B1   / /dev/ttyS2 / 驱动器 ID=2
-    #   pitch = UART0 / A28,A29 / /dev/ttyS0 / 驱动器 ID=1
+    # ---- 双 ZDT 云台链路（单总线方案，轴映射见 AGENTS.md §2）----
+    #   两台驱动器并联在**同一条** UART 上，靠帧头地址区分：
+    #     总线 = UART0 / A28,A29 / /dev/ttyS0（两轴共用一条线，省下一路串口）
+    #     yaw   ID=1
+    #     pitch ID=2（驱动器菜单里由 1 改成 2）
+    #   ★ 同一条线上两个 ID 必须不同；撞地址会被 zdt.bus_plan 判 conflict 并拒绝开总线
+    #     （否则一条指令两台电机一起动，云台会自己打自己）。
+    #   ⚠ 两轴 TX 并联到 MCU 的 RX：若都设 Response=Receive，回帧可能同时上线互相踩。
+    #     推荐两轴 Response=None（不回复，只发令；看门狗对"从未回帧的轴"自动停用），
+    #     或只留一轴回复。
     ENABLE_GIMBAL = True
-    YAW_DEV, YAW_BAUD = "/dev/ttyS2", 115200
-    YAW_PINS = {"B0": "UART2_TX", "B1": "UART2_RX"}
+    YAW_DEV, YAW_BAUD = "/dev/ttyS0", 115200
+    YAW_PINS = {"A28": "UART0_TX", "A29": "UART0_RX"}
     PITCH_DEV, PITCH_BAUD = "/dev/ttyS0", 115200
     # ⚠ U0 必须显式 pinmap（空表静默不通）；ttyS0 还是系统日志口，故开机清 RX
     PITCH_PINS = {"A28": "UART0_TX", "A29": "UART0_RX"}
-    ADDR_YAW, ADDR_PITCH = 2, 1
+    ADDR_YAW, ADDR_PITCH = 1, 2
     PINMAP_STRICT = False    # 失败只告警，避免把真故障藏成"打不开"
     FLUSH_RX_ON_START = True
     MOTOR_PULSES_PER_REV = 3200   # 运动时间模型用；未标定前用出厂值
@@ -999,10 +1006,15 @@ def _child(inherited_fd, width, height, host, port, stream_width, quality, retry
 _MOD_SRC['vision.zdt'] = r'''
 """张大头（ZDT）Emm_V5.0 闭环步进驱动器 —— 设备驱动层。
 
-本文件是**唯一**知道"电机怎么说话"的地方：协议帧怎么拼、两条串口怎么开、
+本文件是**唯一**知道"电机怎么说话"的地方：协议帧怎么拼、总线怎么开、
 返回帧怎么切、ACK/E2 怎么统计、运动时间怎么估。上层（云台决策、识别追踪）
 只调用 ``StepperLink.enable()`` / ``move()`` / ``speed()`` / ``stop()`` / ``poll()``，
 不关心字节序、校验字节和串口设备名。
+
+**总线是"多机共线"的一条**：两台驱动器并联在同一路 UART（同一条 TX/RX），
+靠**帧头的 1 字节地址**区分归属——发令时按轴填地址，收帧时按地址把帧分回各轴。
+所以"哪台电机"由 ``ADDR_*`` 决定，与"哪条线"无关；两条 ``*_DEV`` 写成同一个
+设备路径就是共用总线（见 :func:`bus_plan`）。
 
 **为什么单独成文件**：驱动是"设备方言"，和画图、显示、日志没有关系。原先两者
 合在 ``output.py`` 里，改一个显示配色要翻电机协议，改协议又怕碰坏显示。分开之后
@@ -1025,15 +1037,18 @@ _MOD_SRC['vision.zdt'] = r'''
     F6 速度    方向 + 转速(2B) + 加减速档 + 同步位
 
 ⚠ 驱动器菜单三项必须先改：``P_Serial → UART_FUN``（出厂 ``RxTx_OFF``，不改则串口
-完全不响应）、``Checksum = 0x6B``、两轴 ``ID_Addr`` 分别为 1 / 2。写串口不校验
-对端是否存在，这几项没配好时代码这边**看不出任何异常**，只是电机不动。
+完全不响应）、``Checksum = 0x6B``、两轴 ``ID_Addr`` **必须不同**（本项目 yaw=1、
+pitch=2）。写串口不校验对端是否存在，这几项没配好时代码这边**看不出任何异常**，
+只是电机不动；而两条不同轴的地址撞在一起时，一条指令会同时驱动两台电机——
+:func:`bus_plan` 会把这种总线标成 ``conflict`` 并拒绝打开。
 """
 import math
 import time
 
 __all__ = ["CR", "STATUS_OK", "STATUS_E2",
            "cmd_enable", "cmd_speed", "cmd_position", "cmd_stop_now",
-           "frame_status", "estimate_move_seconds", "speed_profile", "StepperLink"]
+           "frame_status", "estimate_move_seconds", "speed_profile",
+           "bus_plan", "StepperLink"]
 
 # ZDT Emm_V5.0 帧头校验字节与状态码（手册 p.36-38）
 CR = 0x6B
@@ -1128,19 +1143,68 @@ def _readback_pin(pinmap, pin):
         return "?"
 
 
+def _axis_devices(cfg):
+    return {"yaw": (getattr(cfg, "YAW_DEV", "/dev/ttyS0"),
+                    getattr(cfg, "YAW_BAUD", 115200)),
+            "pitch": (getattr(cfg, "PITCH_DEV", "/dev/ttyS0"),
+                      getattr(cfg, "PITCH_BAUD", 115200))}
+
+
+def _axis_addrs(cfg):
+    return {"yaw": int(getattr(cfg, "ADDR_YAW", 1)),
+            "pitch": int(getattr(cfg, "ADDR_PITCH", 2))}
+
+
+def bus_plan(cfg):
+    """把两轴的 (设备 / 引脚 / 地址) 归并成**物理总线清单**。
+
+    ``*_DEV`` 相同 = 同一条总线：只开一个 UART 实例、共用一份 RX 缓冲，
+    收到的帧按帧头地址分回各轴。返回每项::
+
+        {"dev", "baud", "pins", "axes", "addrs", "by_addr", "conflict"}
+
+    ``conflict`` 为真表示**同一条总线上两轴地址相同**——此时一条指令会同时驱动
+    两台电机（云台会自己打自己），所以这类总线必须拒绝打开。
+    纯函数、不碰硬件，可在 PC 上直接单测。
+    """
+    plan, index = [], {}
+    for axis in ("yaw", "pitch"):
+        dev, baud = _axis_devices(cfg)[axis]
+        key = str(dev)
+        entry = index.get(key)
+        if entry is None:
+            entry = index[key] = {"dev": dev, "baud": baud, "pins": {},
+                                  "axes": [], "addrs": {}, "by_addr": {},
+                                  "conflict": False}
+            plan.append(entry)
+        pins = getattr(cfg, "YAW_PINS" if axis == "yaw" else "PITCH_PINS", None) or {}
+        entry["pins"].update(pins)          # 同总线两轴引脚一致，重复设置无害
+        entry["axes"].append(axis)
+        entry["addrs"][axis] = _axis_addrs(cfg)[axis]
+    for entry in plan:
+        addrs = list(entry["addrs"].values())
+        entry["conflict"] = len(set(addrs)) != len(addrs)
+        entry["by_addr"] = {addr: axis for axis, addr in entry["addrs"].items()}
+    return plan
+
+
 class StepperLink:
-    """两条独立 UART 链路；任一轴打开失败不会阻塞另一轴。
+    """多机共线的一条（或按需两条）UART 总线；任一总线打开失败不会阻塞另一条。
 
     对外只暴露五个动作：``enable(axis=None)`` / ``move(axis, ccw, pulses, rpm, acc)`` /
     ``speed(...)`` / ``stop(axis=None)`` / ``poll(now)``，外加 ``stats()`` / ``close()``。
-    上层不需要知道帧长什么样。
+    上层不需要知道帧长什么样、更不需要知道两台电机是同一条线还是两条线。
+
+    内部两层视图：``_buses`` 是**物理**总线（一个 UART 实例一项，可挂多台），
+    ``_ports`` 是**按轴**的 UART 视图（同总线时两轴指向同一个实例）。
+    所以"两轴并到 U0"只需把两个 ``*_DEV`` 写成同一个值，上层代码零改动。
     """
 
     def __init__(self, cfg, clock=None):
         self._clock = clock if clock is not None else time
         self.cfg = cfg
+        self._buses = []
         self._ports = {}
-        self._rxbuf = {"yaw": bytearray(), "pitch": bytearray()}
         self._stats = {"tx": 0, "rx": 0, "ok": 0, "e2": 0, "err": 0,
                        "timeout": 0, "yaw": True, "pitch": True}
         self._last_status = {"yaw": None, "pitch": None}
@@ -1164,21 +1228,28 @@ class StepperLink:
             self._stats["yaw"] = self._stats["pitch"] = False
             print("[gimbal] maix uart/pinmap 不可用，双轴链路关闭: %s" % exc)
             return
-        # ★ 实测轴映射定案（AGENTS.md §2）：yaw=UART2/B0B1/ttyS2/ID2，pitch=UART0/A28A29/ttyS0/ID1。
-        #   两轴都要显式 pinmap（U0 走空表会静默不通）；ID 跟着"电机"走，不跟着端口。
-        pin_sets = {
-            "yaw": getattr(cfg, "YAW_PINS", {"B0": "UART2_TX", "B1": "UART2_RX"}),
-            "pitch": getattr(cfg, "PITCH_PINS", {"A28": "UART0_TX", "A29": "UART0_RX"}),
-        }
-        devices = {"yaw": (getattr(cfg, "YAW_DEV", "/dev/ttyS2"),
-                           getattr(cfg, "YAW_BAUD", 115200)),
-                   "pitch": (getattr(cfg, "PITCH_DEV", "/dev/ttyS0"),
-                             getattr(cfg, "PITCH_BAUD", 115200))}
+        # ★ 轴映射定案（AGENTS.md §2）：两轴并联在 UART0/A28A29/ttyS0，
+        #   靠帧头地址区分（yaw=1、pitch=2）。总线必须显式 pinmap（U0 走空表会静默不通），
+        #   ID 跟着"电机"走，不跟着端口。
         strict = bool(getattr(cfg, "PINMAP_STRICT", False))
         flush_rx = bool(getattr(cfg, "FLUSH_RX_ON_START", False))
-        for axis in ("yaw", "pitch"):
+        for entry in bus_plan(cfg):
+            axes = entry["axes"]
+            if entry["conflict"]:
+                # 同一条线上两台电机同地址：每条指令会被两台同时执行（云台自打自）。
+                # 宁可整条总线不打开、上电即 FAULT，也不下发会伤机械的模糊指令。
+                self._stats["err"] += 1
+                for axis in axes:
+                    self._stats[axis] = False
+                self.fault_reason = self.fault_reason or "addr_conflict"
+                print("[gimbal] ERROR %s 上 %s 的 ID_Addr 相同（%s）：一条指令会同时驱动"
+                      "两台电机，已拒绝打开这条总线。请先在驱动器菜单把两轴地址改成不同值"
+                      "（本项目 yaw=1 / pitch=2）。" %
+                      (entry["dev"], "/".join(axes),
+                       ", ".join("%s=%d" % kv for kv in sorted(entry["addrs"].items()))))
+                continue
             try:
-                for pin, func in pin_sets[axis].items():
+                for pin, func in entry["pins"].items():
                     try:
                         result = pinmap.set_pin_function(pin, func)
                         failed = (result is not None and hasattr(result, "value")
@@ -1194,28 +1265,37 @@ class StepperLink:
                     else:
                         print("[gimbal] pinmap %s=%s ok (readback=%s)" %
                               (pin, func, _readback_pin(pinmap, pin)))
-                self._ports[axis] = uart.UART(*devices[axis])
+                bus = {"port": uart.UART(entry["dev"], entry["baud"]),
+                       "axes": list(axes), "by_addr": dict(entry["by_addr"]),
+                       "rx": bytearray()}
+                self._buses.append(bus)
+                for axis in axes:
+                    self._ports[axis] = bus["port"]
                 if flush_rx:
-                    # U0(pitch) 是系统日志口：开机先丢掉内核启动日志/终端回显等 RX 残留。
-                    self._flush_rx(axis)
+                    # U0 是系统日志口：开机先丢掉内核启动日志/终端回显等 RX 残留。
+                    self._flush_bus(bus)
             except Exception as exc:
-                self._stats[axis] = False
+                for axis in axes:
+                    self._stats[axis] = False
                 self._stats["err"] += 1
-                print("[gimbal] %s UART open failed: %s" % (axis, exc))
+                print("[gimbal] %s UART open failed: %s" % (entry["dev"], exc))
 
     # ------------------------------------------------------------- 发送
-    def _flush_rx(self, axis):
-        """清空该轴串口开机前的 RX 残留（U0=系统日志口，会混内核启动日志/终端回显）。"""
-        port = self._ports.get(axis)
-        if port is None:
-            return
+    def _flush_bus(self, bus):
+        """清空该总线开机前的 RX 残留（U0=系统日志口，会混内核启动日志/终端回显）。"""
         try:
-            available = int(port.available(0))
+            available = int(bus["port"].available(0))
             if available > 0:
-                port.read(min(available, int(getattr(self.cfg, "UART_RX_MAX_BYTES", 256))), timeout=0)
+                bus["port"].read(min(available, int(getattr(self.cfg, "UART_RX_MAX_BYTES", 256))),
+                                 timeout=0)
         except Exception:
             pass
-        self._rxbuf[axis] = bytearray()
+        bus["rx"] = bytearray()
+
+    def _flush_rx(self, axis):
+        for bus in self._buses:
+            if axis in bus["axes"]:
+                self._flush_bus(bus)
 
     def _write(self, axis, payload, now=None):
         port = self._ports.get(axis)
@@ -1280,21 +1360,27 @@ class StepperLink:
 
     # ------------------------------------------------------------- 接收
     def _drain(self):
-        """非阻塞读走两条串口现有字节，切出完整返回帧。"""
+        """非阻塞读走各总线现有字节，按**帧头地址**切出完整返回帧并归回所属轴。
+
+        共线时两台驱动器都会回帧，字节流是交错的；归属只能靠每帧第 1 字节的
+        地址。不属于本总线任何一轴的字节一律丢一字节重对齐（与单轴时的做法一致）。
+        """
         frames = []
-        for axis, port in tuple(self._ports.items()):
+        limit = max(4, int(getattr(self.cfg, "UART_RX_BUFFER_MAX_BYTES", 1024)))
+        for bus in self._buses:
             try:
+                port = bus["port"]
                 available = int(port.available(0))
                 if available > 0:
                     data = port.read(min(available, int(getattr(self.cfg, "UART_RX_MAX_BYTES", 256))), timeout=0)
                     if data:
-                        self._rxbuf[axis].extend(bytes(data))
-                buf = self._rxbuf[axis]
-                limit = max(4, int(getattr(self.cfg, "UART_RX_BUFFER_MAX_BYTES", 1024)))
+                        bus["rx"].extend(bytes(data))
+                buf, by_addr = bus["rx"], bus["by_addr"]
                 if len(buf) > limit:
                     del buf[:-limit]
                 while len(buf) >= 4:
-                    if buf[0] != self._addr(axis):
+                    axis = by_addr.get(buf[0])
+                    if axis is None:
                         del buf[0]
                         continue
                     end = buf.find(bytes([CR]), 1)
@@ -1393,7 +1479,7 @@ class StepperLink:
         return out
 
     def poll(self, now=None):
-        """非阻塞读两条串口并处理反馈；返回 `_ingest` 的 dict（含 frames）。"""
+        """非阻塞读各总线并处理反馈；返回 `_ingest` 的 dict（含 frames）。"""
         now = self._clock.perf_counter() if now is None else float(now)
         return self._ingest(self._drain(), now)
 
@@ -1401,11 +1487,17 @@ class StepperLink:
         return dict(self._stats)
 
     def close(self):
-        for port in tuple(self._ports.values()):
+        closed = []
+        for bus in self._buses:
+            port = bus["port"]
+            if any(port is done for done in closed):   # 共线时两轴同一个实例，只关一次
+                continue
+            closed.append(port)
             try:
                 port.close()
             except Exception:
                 pass
+        self._buses = []
         self._ports.clear()
 '''
 
@@ -2342,7 +2434,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.3.4-2026-12-05"
+BUILD_ID = "2.4.0-2026-12-05"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0

@@ -39,16 +39,23 @@ class Config:
     OPENCV_THREADS = 1
     LOG_INTERVAL = 2.0
 
-    # ---- 双 ZDT 云台链路（轴映射 2026-10-09 实测定案，见 AGENTS.md §2）----
-    #   yaw   = UART2 / B0,B1   / /dev/ttyS2 / 驱动器 ID=2
-    #   pitch = UART0 / A28,A29 / /dev/ttyS0 / 驱动器 ID=1
+    # ---- 双 ZDT 云台链路（单总线方案，轴映射见 AGENTS.md §2）----
+    #   两台驱动器并联在**同一条** UART 上，靠帧头地址区分：
+    #     总线 = UART0 / A28,A29 / /dev/ttyS0（两轴共用一条线，省下一路串口）
+    #     yaw   ID=1
+    #     pitch ID=2（驱动器菜单里由 1 改成 2）
+    #   ★ 同一条线上两个 ID 必须不同；撞地址会被 zdt.bus_plan 判 conflict 并拒绝开总线
+    #     （否则一条指令两台电机一起动，云台会自己打自己）。
+    #   ⚠ 两轴 TX 并联到 MCU 的 RX：若都设 Response=Receive，回帧可能同时上线互相踩。
+    #     推荐两轴 Response=None（不回复，只发令；看门狗对"从未回帧的轴"自动停用），
+    #     或只留一轴回复。
     ENABLE_GIMBAL = True
-    YAW_DEV, YAW_BAUD = "/dev/ttyS2", 115200
-    YAW_PINS = {"B0": "UART2_TX", "B1": "UART2_RX"}
+    YAW_DEV, YAW_BAUD = "/dev/ttyS0", 115200
+    YAW_PINS = {"A28": "UART0_TX", "A29": "UART0_RX"}
     PITCH_DEV, PITCH_BAUD = "/dev/ttyS0", 115200
     # ⚠ U0 必须显式 pinmap（空表静默不通）；ttyS0 还是系统日志口，故开机清 RX
     PITCH_PINS = {"A28": "UART0_TX", "A29": "UART0_RX"}
-    ADDR_YAW, ADDR_PITCH = 2, 1
+    ADDR_YAW, ADDR_PITCH = 1, 2
     PINMAP_STRICT = False    # 失败只告警，避免把真故障藏成"打不开"
     FLUSH_RX_ON_START = True
     MOTOR_PULSES_PER_REV = 3200   # 运动时间模型用；未标定前用出厂值

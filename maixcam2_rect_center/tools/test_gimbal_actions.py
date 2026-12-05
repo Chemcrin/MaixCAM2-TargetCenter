@@ -25,6 +25,9 @@ class Link:
     def poll(self, now):
         return {}
 
+    def enable(self, axis=None, now=None):
+        return True                      # 使能心跳不进 calls：它不参与动作时序断言
+
     def stop(self, axis=None, now=None):
         self.calls.append(('stop', axis))
         return True
