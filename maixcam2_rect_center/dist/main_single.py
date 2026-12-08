@@ -10,13 +10,13 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-05 20:30:55
-    config.py                    sha1=c641f1cc5767
+生成时间：2026-12-08 22:05:26
+    config.py                    sha1=e67b75035f8c
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=7b8df44fb443
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=a4578a955777
-    vision/logic.py              sha1=2f6546a5c2ea
+    vision/logic.py              sha1=ac6ae9cd2f49
     vision/maixvision_stream.py  sha1=c30d784f26a0
     vision/output.py             sha1=313b25edbe8d
     vision/poll.py               sha1=992056fd530e
@@ -26,7 +26,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': 'c641f1cc5767577bad925db5b8b9303f48c5085e', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': '313b25edbe8da480697c424be8d5a055c5943e3d', 'vision/logic.py': '2f6546a5c2eae9baa748ea74b14577ff44803ead', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': 'e67b75035f8c2119f04b842b072ec9156076eb36', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': '313b25edbe8da480697c424be8d5a055c5943e3d', 'vision/logic.py': 'ac6ae9cd2f49d4f1a6deb957ba1441ae77ef8ce3', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -172,11 +172,16 @@ class Config:
     # "fixed"：不检测，每帧只算"黑框中心 − 标定常量"，零开销（默认）
     # "detect"：每 LASER_INTERVAL_S 实测一次，用于重标 U/V
     ENABLE_LASER = True
-    # 标定依据：实机一帧"实际光斑已落在黑框中心"时读数 dx=-0.7、dy=-47.8
-    #（dy = 靶心v − 光斑v），即真实光斑比旧常量 (294,202) 高 47.8px → 上移到 154。
-    # 上机后实测光斑仍比靶心低约 8px（闭环收敛后光斑落在靶心下方），故 v 再 +8。
-    LASER_U_NOMINAL = 293
-    LASER_V_NOMINAL = 162
+    # 标定依据（逐次叠加；v 变小 = 常量上移）：
+    #   ① 实机一帧"光斑已落在黑框中心"读数 dx=-0.7、dy=-47.8（dy = 靶心v − 光斑v）
+    #      → 光斑比旧常量 (294,202) 高 47.8px，v 202 → 154；
+    #   ② 收敛后光斑仍比靶心低约 8px → v 154 → 162；
+    #   ③ 2026-12-08 换接电机后复测：靶心已收敛到常量点，实拍光斑却在靶心右下
+    #      （屏幕截图量得约右偏 7px、下偏 18px）→ u 293 → 299、v 162 → 180。
+    # 连改三次说明"固连"在漂：再次偏移先查激光笔支架是否松动、镜头是否被碰，
+    # 不要只靠改常量把当前机械状态追着记。
+    LASER_U_NOMINAL = 299
+    LASER_V_NOMINAL = 180
     LASER_ROI_RADIUS = 64
     LASER_MODE = "fixed"
     LASER_MIN_PEAK = 140.0
@@ -2434,7 +2439,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.4.1-2026-12-05"
+BUILD_ID = "2.4.2-2026-12-08"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
