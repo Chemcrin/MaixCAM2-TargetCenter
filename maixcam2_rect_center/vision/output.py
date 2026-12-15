@@ -203,6 +203,7 @@ def draw_laser_overlay(canvas, laser, result=None, scale=1.0, use_raw=False):
         line2_color = _TEXT_C3                       # 浅红：无靶心
     if result and result.get('ref_peak_mm') is not None:
         line1 += '  MAX %.1f' % result['ref_peak_mm']
+        line1 += '  Y%+d' % result['yaw_sent']
         line2 += '  OUT %d/%d  MISS %d' % (result['outside'], result['measured'], result['missing'])
     # 面板宽度按两行文字较宽者自适应（固定画布像素，不随 scale 缩放）。
     w = max(cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, .45, 1)[0][0] for t in (line1, line2))

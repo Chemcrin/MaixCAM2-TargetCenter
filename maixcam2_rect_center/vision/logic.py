@@ -39,7 +39,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.8.0-2026-12-15"
+BUILD_ID = "2.8.1-2026-12-15"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -742,6 +742,7 @@ class RingStats:
     def __init__(self):
         self.peak = None
         self.total = self.outside = self.missing = 0
+        self.yaw_pulses = 0
 
     def record(self, frame):
         radius = frame.get('ref_mm') if frame.get('valid') and not frame.get('hold') else None
@@ -765,6 +766,7 @@ class MotionFollow:
 
     def reset(self):
         self.error = 0.
+        self.last_reverse = self.damp_until = -1e9
         self.pulses = 0
         self.extra = 0.
         self.lead = 0.
@@ -799,9 +801,21 @@ class MotionFollow:
                    and 0 <= age <= cfg.FOLLOW_MAX_AGE_S
                    and cfg.DEADBAND_PX < abs(error) <= cfg.FOLLOW_MAX_ERROR_PX)
         if not enabled or error*self.error < 0:
-            self.error = self.extra = 0.
-            self.pulses = 0
+            self.clear_correction()
         return enabled
+
+    def clear_correction(self):
+        self.error = self.extra = 0.
+        self.pulses = 0
+
+    def damping(self, now, reversing):
+        """只按可执行的动作判断换向，等待中的重复帧不算新换向。"""
+        window = self.cfg.FOLLOW_REVERSAL_S
+        if reversing:
+            if now-self.last_reverse <= window:
+                self.damp_until = now+window
+            self.last_reverse = now
+        return now < self.damp_until
 
     def correction(self, error, ppp, gain, limit):
         cfg = self.cfg
@@ -1029,6 +1043,13 @@ class GimbalAim:
         if getattr(cfg, "AIM_WAIT_MOTION", True) and (now < self._busy_until[axis] or self._captured_at <= max(self._busy_until[axis], self._capture_after[axis])):
             self._gate[axis] = "wait"
             return None
+        damping = False
+        if tracking:
+            # 每次换向只记一次。处于抑制期时，先等图像更新再判断方向。
+            if now < follow.damp_until and self._captured_at < self._busy_until[axis]+cfg.FOLLOW_SETTLE_S:
+                self._gate[axis] = 'damp'
+                return None
+            damping = follow.damping(now, error*self._direction[axis] < 0)
         if getattr(cfg, "DIVERGE_GUARD", False):
             previous = self._guard_error[axis]
             if previous is not None:
@@ -1057,7 +1078,10 @@ class GimbalAim:
             previous = self._previous_error[axis]
             if fine and previous*error > 0 and abs(previous) > self._deadband():
                 gain = max(gain, min(1., cfg.FINE_GAIN_FLOOR))
-            if tracking:
+            if damping:
+                follow.clear_correction()
+                pulses = min(max_pulses, max(1, int(round(abs(error)*ppp*cfg.FINE_GAIN_FLOOR))))
+            elif tracking:
                 pulses = follow.correction(error, ppp, gain, max_pulses)
             else:
                 pulses = min(max_pulses, max(1, int(round(abs(error) * ppp * gain))))
@@ -1447,9 +1471,13 @@ class VisionControl:
         self._control(output, now, new_measurement=fresh)
         if self.task_found_s is not None and self.aim.state != FAULT:
             self.ring.record(output)
+            yaw = self.commands.get('yaw')
+            if yaw:
+                self.ring.yaw_pulses += yaw[1] if yaw[0] else -yaw[1]
         if self.ring.total:
             output.update(ref_peak_mm=self.ring.peak, outside=self.ring.outside,
-                          measured=self.ring.total, missing=self.ring.missing)
+                          measured=self.ring.total, missing=self.ring.missing,
+                          yaw_sent=self.ring.yaw_pulses)
         output.update(aim_state=self.aim.state if self.aim else None, cmds=dict(self.commands),
                       control_source=self.control_source, task=self.task,
                       found_s=self.task_found_s, task_end=self.task_end)
@@ -1583,9 +1611,7 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
     poller = FramePoller(cam, image, getattr(cfg, 'LENS_CORR', False),
                          getattr(cfg, 'LENS_STRENGTH', 1.5), clock)
     buttons = state.get('buttons')
-    # ★ 采集节拍：相机实际出帧率可能高于 CAMERA_FPS（实测 60fps），循环一旦不受限，
-    #   每一轮都会在 cam.read() 里阻塞等新帧，并把同样的拷贝/投递做满 60 次/秒。
-    #   这里按 CAPTURE_MAX_FPS 排节拍：睡够再去 read，帧一定已经就绪，read 不再阻塞。
+    # 按 CAPTURE_MAX_FPS 排节拍，实际相机帧率较低时 read 仍可能等待。
     #   `loop=` 从 sleep 之后开始计，量到的仍是"真正干活的时间"。
     cap_fps = float(getattr(cfg, 'CAPTURE_MAX_FPS', 0) or 0)
     interval = (1.0 / cap_fps) if cap_fps > 0 else 0.0

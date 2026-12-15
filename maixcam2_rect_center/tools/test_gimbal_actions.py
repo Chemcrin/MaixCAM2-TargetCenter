@@ -220,7 +220,9 @@ class TaskTest(unittest.TestCase):
             self.assertAlmostEqual(result['found_s'], .25)
             self.assertEqual(result['task'], name)
             self.assertEqual(self.link.calls[-1], ('stop', None))
-            self.assertIsNotNone(self.frame(1.35, True, 10)['cmds']['yaw'])
+            yaw = self.frame(1.35, True, 10)['cmds']['yaw']
+            self.assertIsNotNone(yaw)
+            self.assertEqual(self.control.ring.yaw_pulses, -yaw[1])
             self.assertIsNotNone(self.frame(4.5, True, 10)['cmds']['yaw'])
             self.control.request_action('stop')
             self.control.request_action('Q5')
@@ -275,6 +277,24 @@ class TaskTest(unittest.TestCase):
 
 
 class MotionFollowTest(unittest.TestCase):
+    def test_damp_only_on_repeated_reversals(self):
+        aim = GimbalAim(Config)
+        def step(t, dx):
+            return aim.update(dict(aim_valid=True, valid=True, dx=dx, dy=0,
+                                   captured_at=t), t)['cmds']['yaw']
+        step(1., 12)
+        step(1.1, -12)
+        self.assertLess(aim._follow['yaw'].damp_until, 1.1)
+        step(1.2, 12)
+        self.assertGreater(aim._follow['yaw'].damp_until, 1.2)
+        self.assertIsNone(step(1.25, 12))
+        self.assertEqual(aim._gate['yaw'], 'damp')
+        self.assertIsNotNone(step(1.34, 12))
+        self.assertEqual(aim._follow['yaw'].extra, 0)
+        self.assertIsNotNone(step(1.7, 12))
+        self.assertIsNotNone(step(1.8, 12))
+        self.assertGreater(aim._follow['yaw'].extra, 0)
+
     def test_reference_projection(self):
         matrix = np.array([[.54, .07, 195], [-.05, .51, 142], [.001, -.0006, 1.]])
         for w, h in ((297, 210), (210, 297)):
@@ -323,7 +343,7 @@ class MotionFollowTest(unittest.TestCase):
 
     def test_repeat_motion_and_stop(self):
         # 不同传动下重放同一段横移、换向、静止。每段按估计耗时走完，图像晚 40ms。
-        def run(enabled, ppp):
+        def run(enabled, ppp, lag=0.):
             cfg = type('FollowConfig', (Config,), dict(FOLLOW_ENABLED=enabled))
             aim = GimbalAim(cfg)
             start = end = origin = delta = 0.
@@ -337,8 +357,8 @@ class MotionFollowTest(unittest.TestCase):
                 x = 48 * (t if t <= 2. else max(0., 4.-t))
                 error = x - position(t)
                 errors.append(abs(error))
-                now = t+.04
-                out = aim.update(dict(valid=True, aim_valid=True, captured_at=t,
+                now = t+lag+.04
+                out = aim.update(dict(valid=True, aim_valid=True, captured_at=t+lag,
                                       dx=error, dy=0), now)
                 if 'yaw' in out['stops']:
                     origin, delta = position(now), 0.
@@ -355,6 +375,9 @@ class MotionFollowTest(unittest.TestCase):
             return sum(errors[:100])
         for ppp in (.568, 1.5, 3.0, 3.67):
             self.assertLess(run(True, ppp), run(False, ppp))
+        # 相机缓存会使 read 返回时刻晚于曝光，停稳后仍需回到死区。
+        for lag in (.05, .075):
+            run(True, .568, lag)
 
 
 class HeadingTest(unittest.TestCase):

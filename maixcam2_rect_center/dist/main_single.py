@@ -10,16 +10,16 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-15 16:01:53
-    config.py                    sha1=3cede065f331
+生成时间：2026-12-15 16:09:43
+    config.py                    sha1=a5a32365938e
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=ad5330a26c92
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=b5e8db199b61
     vision/heading.py            sha1=87890bd9a624
-    vision/logic.py              sha1=e26a94824dfb
+    vision/logic.py              sha1=90d7f0e135a9
     vision/maixvision_stream.py  sha1=c30d784f26a0
-    vision/output.py             sha1=4e6b5b93ffc1
+    vision/output.py             sha1=a935e6253f1f
     vision/poll.py               sha1=992056fd530e
     vision/zdt.py                sha1=55cea35d0ef1
 """
@@ -27,7 +27,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': '3cede065f33102d1be8840cb6097bd3e72fcfe3a', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': 'b5e8db199b61ffb95efbbca9862e618147cc49ba', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': '4e6b5b93ffc10e661164ba5760f975f06693f745', 'vision/logic.py': 'e26a94824dfb48f85685408c13934f4e49a4467c', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': 'a5a32365938e95d7366bba7098dabfde426a5d29', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': 'b5e8db199b61ffb95efbbca9862e618147cc49ba', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': 'a935e6253f1f3cd467926d49a69ff319f0b84d03', 'vision/logic.py': '90d7f0e135a9780818f141c881abfab9d6db0471', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -43,13 +43,8 @@ class Config:
     CAMERA_FPS = 40          # 25ms 采图周期，给 30+fps 识别/显示留余量
     CAMERA_BUFFERS = 2
     SKIP_FRAMES = 10
-    # ★ 采集循环的取帧上限（fps）。相机实际输出可能高于 CAMERA_FPS（实测 60fps），
-    #   所以采集线程不能"能跑多快跑多快"：一旦跑得比流水线快，每轮都在 cam.read() 里
-    #   阻塞等新帧，既白等又把解释器锁让给一个不做事的线程；同时每秒 60 次的拷贝/投递
-    #   识别根本消费不了（3~10fps）。
-    #   30 = 给识别（20~30fps 上限）留够新帧，又比相机 40fps 低一档，read() 永远不阻塞。
-    #   0 = 不限速（对照 2.0.0 的行为，只用于 A/B，不要日常跑）。
-    CAPTURE_MAX_FPS = 30
+    # 取帧与相机请求帧率一致，识别忙时只留最新帧。预览单独限频，避免挤占识别。
+    CAPTURE_MAX_FPS = 40
     # 软件畸变校正默认关闭：未按本镜头标定会**引入**畸变（2026-10-10 实测定案）
     LENS_CORR = False
     LENS_STRENGTH = 1.5
@@ -60,7 +55,7 @@ class Config:
     SHOW_STREAM = True
     # 0 = 用屏幕原始宽度（推荐）：640×480 画布与相机同尺寸，驱动层不再缩放
     SHOW_WIDTH = 0
-    SHOW_FPS = 30            # 显示节拍的**上限**；实际节拍会按绘制成本自适应下调
+    SHOW_FPS = 20            # 显示节拍的**上限**；实际节拍会按绘制成本自适应下调
     SHOW_MIN_FPS = 15        # 自适应降频的下限（显示内容不降级，只降刷新率）
     SHOW_JPEG_QUALITY = 70
     # 子进程图传的投递宽度（0 = 原样投 640×480）。240 时编码/网络量约为原样 1/6，
@@ -225,6 +220,8 @@ class Config:
     FOLLOW_EXTRA_LIMIT = 22      # 额外脉冲数上限，同时受当前剩余误差限制
     FOLLOW_LEAD_S = 0.060        # 额外考虑下一次出帧和驱动起动的耗时
     FOLLOW_LEAD_PX = 6.0         # 起步提前量上限，单帧跳变不预测
+    FOLLOW_REVERSAL_S = 0.45     # 短时连续反向后暂停追加修正的时间
+    FOLLOW_SETTLE_S = 0.075      # 反复回摆时多等相机更新，正常移动不增加等待
     AIM_HISTORY_MAX_GAP_S = 0.30
     DIVERGE_GUARD = True          # 发散兜底停机
     DIVERGE_CONFIRM_FRAMES = 6
@@ -1927,6 +1924,7 @@ def draw_laser_overlay(canvas, laser, result=None, scale=1.0, use_raw=False):
         line2_color = _TEXT_C3                       # 浅红：无靶心
     if result and result.get('ref_peak_mm') is not None:
         line1 += '  MAX %.1f' % result['ref_peak_mm']
+        line1 += '  Y%+d' % result['yaw_sent']
         line2 += '  OUT %d/%d  MISS %d' % (result['outside'], result['measured'], result['missing'])
     # 面板宽度按两行文字较宽者自适应（固定画布像素，不随 scale 缩放）。
     w = max(cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, .45, 1)[0][0] for t in (line1, line2))
@@ -2686,7 +2684,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.8.0-2026-12-15"
+BUILD_ID = "2.8.1-2026-12-15"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -3389,6 +3387,7 @@ class RingStats:
     def __init__(self):
         self.peak = None
         self.total = self.outside = self.missing = 0
+        self.yaw_pulses = 0
 
     def record(self, frame):
         radius = frame.get('ref_mm') if frame.get('valid') and not frame.get('hold') else None
@@ -3412,6 +3411,7 @@ class MotionFollow:
 
     def reset(self):
         self.error = 0.
+        self.last_reverse = self.damp_until = -1e9
         self.pulses = 0
         self.extra = 0.
         self.lead = 0.
@@ -3446,9 +3446,21 @@ class MotionFollow:
                    and 0 <= age <= cfg.FOLLOW_MAX_AGE_S
                    and cfg.DEADBAND_PX < abs(error) <= cfg.FOLLOW_MAX_ERROR_PX)
         if not enabled or error*self.error < 0:
-            self.error = self.extra = 0.
-            self.pulses = 0
+            self.clear_correction()
         return enabled
+
+    def clear_correction(self):
+        self.error = self.extra = 0.
+        self.pulses = 0
+
+    def damping(self, now, reversing):
+        """只按可执行的动作判断换向，等待中的重复帧不算新换向。"""
+        window = self.cfg.FOLLOW_REVERSAL_S
+        if reversing:
+            if now-self.last_reverse <= window:
+                self.damp_until = now+window
+            self.last_reverse = now
+        return now < self.damp_until
 
     def correction(self, error, ppp, gain, limit):
         cfg = self.cfg
@@ -3676,6 +3688,13 @@ class GimbalAim:
         if getattr(cfg, "AIM_WAIT_MOTION", True) and (now < self._busy_until[axis] or self._captured_at <= max(self._busy_until[axis], self._capture_after[axis])):
             self._gate[axis] = "wait"
             return None
+        damping = False
+        if tracking:
+            # 每次换向只记一次。处于抑制期时，先等图像更新再判断方向。
+            if now < follow.damp_until and self._captured_at < self._busy_until[axis]+cfg.FOLLOW_SETTLE_S:
+                self._gate[axis] = 'damp'
+                return None
+            damping = follow.damping(now, error*self._direction[axis] < 0)
         if getattr(cfg, "DIVERGE_GUARD", False):
             previous = self._guard_error[axis]
             if previous is not None:
@@ -3704,7 +3723,10 @@ class GimbalAim:
             previous = self._previous_error[axis]
             if fine and previous*error > 0 and abs(previous) > self._deadband():
                 gain = max(gain, min(1., cfg.FINE_GAIN_FLOOR))
-            if tracking:
+            if damping:
+                follow.clear_correction()
+                pulses = min(max_pulses, max(1, int(round(abs(error)*ppp*cfg.FINE_GAIN_FLOOR))))
+            elif tracking:
                 pulses = follow.correction(error, ppp, gain, max_pulses)
             else:
                 pulses = min(max_pulses, max(1, int(round(abs(error) * ppp * gain))))
@@ -4094,9 +4116,13 @@ class VisionControl:
         self._control(output, now, new_measurement=fresh)
         if self.task_found_s is not None and self.aim.state != FAULT:
             self.ring.record(output)
+            yaw = self.commands.get('yaw')
+            if yaw:
+                self.ring.yaw_pulses += yaw[1] if yaw[0] else -yaw[1]
         if self.ring.total:
             output.update(ref_peak_mm=self.ring.peak, outside=self.ring.outside,
-                          measured=self.ring.total, missing=self.ring.missing)
+                          measured=self.ring.total, missing=self.ring.missing,
+                          yaw_sent=self.ring.yaw_pulses)
         output.update(aim_state=self.aim.state if self.aim else None, cmds=dict(self.commands),
                       control_source=self.control_source, task=self.task,
                       found_s=self.task_found_s, task_end=self.task_end)
@@ -4230,9 +4256,7 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
     poller = FramePoller(cam, image, getattr(cfg, 'LENS_CORR', False),
                          getattr(cfg, 'LENS_STRENGTH', 1.5), clock)
     buttons = state.get('buttons')
-    # ★ 采集节拍：相机实际出帧率可能高于 CAMERA_FPS（实测 60fps），循环一旦不受限，
-    #   每一轮都会在 cam.read() 里阻塞等新帧，并把同样的拷贝/投递做满 60 次/秒。
-    #   这里按 CAPTURE_MAX_FPS 排节拍：睡够再去 read，帧一定已经就绪，read 不再阻塞。
+    # 按 CAPTURE_MAX_FPS 排节拍，实际相机帧率较低时 read 仍可能等待。
     #   `loop=` 从 sleep 之后开始计，量到的仍是"真正干活的时间"。
     cap_fps = float(getattr(cfg, 'CAPTURE_MAX_FPS', 0) or 0)
     interval = (1.0 / cap_fps) if cap_fps > 0 else 0.0

@@ -5,13 +5,8 @@ class Config:
     CAMERA_FPS = 40          # 25ms 采图周期，给 30+fps 识别/显示留余量
     CAMERA_BUFFERS = 2
     SKIP_FRAMES = 10
-    # ★ 采集循环的取帧上限（fps）。相机实际输出可能高于 CAMERA_FPS（实测 60fps），
-    #   所以采集线程不能"能跑多快跑多快"：一旦跑得比流水线快，每轮都在 cam.read() 里
-    #   阻塞等新帧，既白等又把解释器锁让给一个不做事的线程；同时每秒 60 次的拷贝/投递
-    #   识别根本消费不了（3~10fps）。
-    #   30 = 给识别（20~30fps 上限）留够新帧，又比相机 40fps 低一档，read() 永远不阻塞。
-    #   0 = 不限速（对照 2.0.0 的行为，只用于 A/B，不要日常跑）。
-    CAPTURE_MAX_FPS = 30
+    # 取帧与相机请求帧率一致，识别忙时只留最新帧。预览单独限频，避免挤占识别。
+    CAPTURE_MAX_FPS = 40
     # 软件畸变校正默认关闭：未按本镜头标定会**引入**畸变（2026-10-10 实测定案）
     LENS_CORR = False
     LENS_STRENGTH = 1.5
@@ -22,7 +17,7 @@ class Config:
     SHOW_STREAM = True
     # 0 = 用屏幕原始宽度（推荐）：640×480 画布与相机同尺寸，驱动层不再缩放
     SHOW_WIDTH = 0
-    SHOW_FPS = 30            # 显示节拍的**上限**；实际节拍会按绘制成本自适应下调
+    SHOW_FPS = 20            # 显示节拍的**上限**；实际节拍会按绘制成本自适应下调
     SHOW_MIN_FPS = 15        # 自适应降频的下限（显示内容不降级，只降刷新率）
     SHOW_JPEG_QUALITY = 70
     # 子进程图传的投递宽度（0 = 原样投 640×480）。240 时编码/网络量约为原样 1/6，
@@ -187,6 +182,8 @@ class Config:
     FOLLOW_EXTRA_LIMIT = 22      # 额外脉冲数上限，同时受当前剩余误差限制
     FOLLOW_LEAD_S = 0.060        # 额外考虑下一次出帧和驱动起动的耗时
     FOLLOW_LEAD_PX = 6.0         # 起步提前量上限，单帧跳变不预测
+    FOLLOW_REVERSAL_S = 0.45     # 短时连续反向后暂停追加修正的时间
+    FOLLOW_SETTLE_S = 0.075      # 反复回摆时多等相机更新，正常移动不增加等待
     AIM_HISTORY_MAX_GAP_S = 0.30
     DIVERGE_GUARD = True          # 发散兜底停机
     DIVERGE_CONFIRM_FRAMES = 6
