@@ -10,16 +10,16 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-15 10:34:36
-    config.py                    sha1=de437e442b0d
+生成时间：2026-12-15 15:23:38
+    config.py                    sha1=053eb9c5b3cd
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=ad5330a26c92
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=a4578a955777
     vision/heading.py            sha1=87890bd9a624
-    vision/logic.py              sha1=3efe1c7da221
+    vision/logic.py              sha1=3c093633888b
     vision/maixvision_stream.py  sha1=c30d784f26a0
-    vision/output.py             sha1=313b25edbe8d
+    vision/output.py             sha1=f0fcaa09dfc8
     vision/poll.py               sha1=992056fd530e
     vision/zdt.py                sha1=55cea35d0ef1
 """
@@ -27,7 +27,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': 'de437e442b0d044a9f87c01dceeedd8e6e7d22e5', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': '313b25edbe8da480697c424be8d5a055c5943e3d', 'vision/logic.py': '3efe1c7da2217805f784805ff5a28541f59311d9', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': '053eb9c5b3cdc5eba1795251db3425699afb6a66', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': 'f0fcaa09dfc81b832755e7588d9b1f705140da60', 'vision/logic.py': '3c093633888b84bd2cac084021b7fbbb605f1713', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -208,6 +208,12 @@ class Config:
     AIM_RAMP_S = 0.12             # 起停斜坡时间（驱动器按此反解 acc 档位）
     AIM_WAIT_MOTION = True
     AIM_MOTION_MARGIN_S = 0.03
+    # 小偏差微调仍等待动作完成后的新图。大步、转弯和惯性盲跟沿用原节拍。
+    FINE_TRACK_ENABLED = True
+    FINE_INTERVAL_S = 0.035
+    FINE_RAMP_S = 0.025
+    FINE_MARGIN_S = 0.008
+    FINE_GAIN_FLOOR = 0.65       # 仅同向连续偏差，保留静止死区和反向制动
     AIM_HISTORY_MAX_GAP_S = 0.30
     DIVERGE_GUARD = True          # 发散兜底停机
     DIVERGE_CONFIRM_FRAMES = 6
@@ -244,7 +250,11 @@ class Config:
     MANUAL_ACC = 80               # 恢复 1.10 已知可用值
     MANUAL_SETTLE_S = 0.25
     ENABLE_TOUCH_BUTTONS = True
-    AUTO_TRACK_ON_BOOT = True     # 上电等目标即追；False = 只识别，按 SEARCH 才允许动
+    TASK_MENU = True             # 主应用上电只预览，Q2~Q5 从按下时刻开始计时
+    TASK_SEARCH_S = 3.0
+    TASK_SCAN_ACC = 135           # 直驱时按驱动器模型，90° 约 0.60s
+    TASK_SETTLE_S = 0.08         # 选题扫描换段等待，手动自检仍用 MANUAL_SETTLE_S
+    AUTO_TRACK_ON_BOOT = True     # TASK_MENU=False 时才允许上电直接搜索/追踪
 
 
 def apply_aim_profile(cfg):
@@ -1876,7 +1886,7 @@ def draw_laser_overlay(canvas, laser, result=None, scale=1.0, use_raw=False):
     found = bool(laser.get("found"))
     # 第 1 行：光斑位置与来源（fixed=标定常量 / 实测 peak,area / 丢失原因）。
     if laser.get("reason") == "fixed":
-        line1 = "LASER (%d,%d) [fixed/calib]" % (round(laser["u"]), round(laser["v"]))
+        line1 = "REF (%d,%d) [fixed]" % (round(laser["u"]), round(laser["v"]))
     elif found:
         line1 = "LASER (%d,%d) peak=%d area=%d" % (
             round(laser["u"]), round(laser["v"]), round(laser["peak"]), laser.get("area", 0))
@@ -1961,23 +1971,31 @@ def _open_display(display_module, stream):
 
 # ------------------------------------------------------------------ 显示
 class TouchButtons:
-    """Three edge-triggered on-screen controls; touch is read on the camera thread."""
+    """按下沿派发。主界面用于选题，调试模式保留原有三键。"""
 
     LABELS = (('self_test', 'TEST'), ('search', 'SEARCH'), ('stop', 'STOP'))
+    TASKS = (('Q1', 'Q1'), ('Q2', 'Q2'), ('Q3', 'Q3'), ('Q4', 'Q4'), ('Q5', 'Q5'),
+             ('stop', 'STOP'))
 
-    def __init__(self, width, height, touch=None):
+    def __init__(self, width, height, touch=None, task_menu=False):
         if touch is None:
             from maix import touchscreen
             touch = touchscreen.TouchScreen()
         self.touch = touch
         self.width, self.height = int(width), int(height)
         self._down = False
-        self._down_at = 0.0
+        self.task_menu = task_menu
+        self.labels = self.TASKS if task_menu else self.LABELS
         self._flash = None
         self._flash_until = 0.0
         self._label_size = {}          # 标签文字尺寸缓存：字体字号固定，量一次就够
 
     def _rects(self):
+        if self.task_menu:
+            gap, margin, height = 6, 6, 52
+            width = (self.width-2*margin-5*gap)//6
+            return [(margin+i*(width+gap), self.height-height-margin, width, height)
+                    for i in range(6)]
         gap, margin, height = 8, 8, 38
         width = min(104, max(65, (self.width-2*margin-2*gap)//3))
         return [(margin+i*(width+gap), self.height-height-margin, width, height)
@@ -1993,10 +2011,10 @@ class TouchButtons:
         if not pressed:
             self._down = False
             return None
-        if self._down and now-self._down_at <= 2.0:
+        if self._down:
             return None
-        self._down, self._down_at = True, now
-        for (name, _), (rx, ry, rw, rh) in zip(self.LABELS, self._rects()):
+        self._down = True
+        for (name, _), (rx, ry, rw, rh) in zip(self.labels, self._rects()):
             if rx <= x < rx+rw and ry <= y < ry+rh:
                 self._flash, self._flash_until = name, now+0.25
                 print('[touch] %s' % name)
@@ -2004,23 +2022,31 @@ class TouchButtons:
         print('[touch] no button at %d,%d' % (x, y))
         return None
 
-    def draw(self, canvas, now):
+    def draw(self, canvas, now, status=''):
         scale_x = canvas.shape[1]/float(self.width)
         scale_y = canvas.shape[0]/float(self.height)
-        for (name, label), (x, y, w, h) in zip(self.LABELS, self._rects()):
+        for (name, label), (x, y, w, h) in zip(self.labels, self._rects()):
             x, y = round(x*scale_x), round(y*scale_y)
             w, h = round(w*scale_x), round(h*scale_y)
             active = name == self._flash and now < self._flash_until
             color = (45, 140, 45) if active else ((45, 45, 155) if name == 'stop' else (55, 55, 55))
+            ink = (255, 255, 255)
+            if self.task_menu:
+                selected = (status or '').startswith(name+' ')
+                if name == 'Q1':
+                    color, ink = (44, 42, 40), (141, 141, 141)
+                elif name != 'stop':
+                    color = (90, 123, 26) if selected or active else (90, 61, 34)
+            font = .68 if self.task_menu else .48
             cv2.rectangle(canvas, (x, y), (x+w, y+h), color, -1)
             cv2.rectangle(canvas, (x, y), (x+w, y+h), (220, 220, 220), 1)
             size = self._label_size.get(label)
             if size is None:
                 size = self._label_size[label] = cv2.getTextSize(
-                    label, cv2.FONT_HERSHEY_SIMPLEX, .48, 1)[0]
+                    label, cv2.FONT_HERSHEY_SIMPLEX, font, 1)[0]
             tw, th = size
             cv2.putText(canvas, label, (x+(w-tw)//2, y+(h+th)//2),
-                        cv2.FONT_HERSHEY_SIMPLEX, .48, (255, 255, 255), 1, cv2.LINE_AA)
+                        cv2.FONT_HERSHEY_SIMPLEX, font, ink, 1, cv2.LINE_AA)
 
 
 class Preview:
@@ -2250,7 +2276,7 @@ class Preview:
         with self._cond:
             self._free.append(job[0])
 
-    def _blit(self, view, canvas, status, now):
+    def _blit(self, view, canvas, status, now, fps=0., age=0.):
         """等比缩放 + 居中（不拉伸），叠状态条与触摸按钮。
 
         `view is canvas` 表示标注已经就地画进画布（尺寸必然一致），这时整幅拷贝可以整段跳过。
@@ -2265,13 +2291,20 @@ class Preview:
                 canvas[:] = 0                               # 只有真存在黑边时才需要刷黑背景
             canvas[oy:oy + nh, ox:ox + nw] = (
                 view if (nw, nh) == (vw, vh) else cv2.resize(view, (nw, nh)))
-        if status:
+        if self.buttons is not None and self.buttons.task_menu:
+            y = int(self.render_height*(1-88/self.buttons.height))
+            cv2.rectangle(canvas, (0, y), (self.render_width, self.render_height), (26, 22, 18), -1)
+            cv2.putText(canvas, status or 'WAIT', (8, y+20), cv2.FONT_HERSHEY_SIMPLEX,
+                        .53, (180, 238, 255), 1, cv2.LINE_AA)
+            cv2.putText(canvas, 'DET %.0f FPS  %.0f ms' % (fps, age*1000), (self.render_width-172, y+20),
+                        cv2.FONT_HERSHEY_SIMPLEX, .43, (193, 183, 168), 1, cv2.LINE_AA)
+        elif status:
             # 左下角状态串（aim 状态机名 / HOLD / FAULT）。
             status_y = self.render_height - (58 if self.buttons is not None else 8)
             cv2.putText(canvas, status, (8, status_y),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
         if self.buttons is not None:
-            self.buttons.draw(canvas, now)
+            self.buttons.draw(canvas, now, status)
 
     def _paint(self, job):
         """显示线程里真正的绘制：标注 → letterbox → 画布。返回画布；异常交调用方降级。"""
@@ -2296,13 +2329,14 @@ class Preview:
                                    min(1., self.render_width / float(frame.shape[1])),
                                    use_raw=use_raw)
             # Keep the performance line above Preview's bottom status line.
-            cv2.putText(view, 'disp %.1f low1 %.1f det %.1f age %.0fms' %
-                        (self.fps, self.low1, fps, age * 1000),
-                        (8, view.shape[0]-30), cv2.FONT_HERSHEY_SIMPLEX, .40, (0, 255, 255), 1)
+            if self.buttons is None or not self.buttons.task_menu:
+                cv2.putText(view, 'disp %.1f low1 %.1f det %.1f age %.0fms' %
+                            (self.fps, self.low1, fps, age * 1000),
+                            (8, view.shape[0]-30), cv2.FONT_HERSHEY_SIMPLEX, .40, (0, 255, 255), 1)
         else:
             # 降级：只贴原帧。灰度帧先转 BGR（画布是 3 通道）。
             view = frame if frame.ndim == 3 else cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
-        self._blit(view, canvas, status, now)
+        self._blit(view, canvas, status, now, fps, age)
         ms = (self._clock.perf_counter() - started) * 1000.0
         with self._cond:
             self._paint_times.append(ms)
@@ -2628,7 +2662,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.5.0-2026-12-15"
+BUILD_ID = "2.6.0-2026-12-15"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -2917,10 +2951,14 @@ class RectangleCenterDetector:
         单帧预算只作用在它后面（候选验证、第二档阈值）。这一层真正的贵点是每条轮廓两次
         图像库调用（boundingRect + contourArea），要提速应改这里，但要单独一轮、单独验。
         """
-        min_area = max(self.min_contour_area, mask.size * self.min_area_ratio)
+        # MIN_AREA_RATIO 以外框计。内框天生小一圈，按纸面与胶带的面积比折算。
+        inner_ratio = ((1 - 2*self.tape_mm/self.long_mm) *
+                       (1 - 2*self.tape_mm/self.short_mm))
         max_area = mask.size * self.max_area_ratio
         candidates = []
         for source, kind, limit in ((mask, "outer", None), (cv2.bitwise_not(mask), "inner", self.max_contours)):
+            factor = inner_ratio if kind == 'inner' else 1.
+            min_area = max(self.min_contour_area, mask.size * self.min_area_ratio * factor)
             contours = cv2.findContours(source, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2]
             if limit is not None:
                 contours = contours[:limit]
@@ -3311,6 +3349,7 @@ class GimbalAim:
         self._capture_after = {"yaw": -1e9, "pitch": -1e9}
         self._direction = {"yaw": 0., "pitch": 0.}
         self._last_measurement_time = None
+        self._previous_error = {'yaw': 0., 'pitch': 0.}
         self._stops = []
         self._guard_error = {"yaw": None, "pitch": None}
         self._diverge = {"yaw": 0, "pitch": 0}
@@ -3362,6 +3401,7 @@ class GimbalAim:
             if captured <= self._last_measurement_time:
                 return self._emit(dx, dy, {"yaw": None, "pitch": None})
             if captured-self._last_measurement_time > getattr(self.cfg, "AIM_HISTORY_MAX_GAP_S", .30):
+                self._previous_error = {'yaw': 0., 'pitch': 0.}
                 self._jump = {"yaw": 0, "pitch": 0}
                 self._guard_error = {"yaw": None, "pitch": None}
                 self._diverge = {"yaw": 0, "pitch": 0}
@@ -3374,12 +3414,15 @@ class GimbalAim:
                 self._capture_after[axis] = now
         deadband = self._deadband()
         if abs(dx) <= deadband and abs(dy) <= deadband:
+            self._previous_error = {'yaw': 0., 'pitch': 0.}
             self.state = SETTLE
             return self._emit(dx, dy, {"yaw": None, "pitch": None})
         coarse_px = float(getattr(self.cfg, "COARSE_PX", 0.0))
         self.state = COARSE if (coarse_px > 0 and max(abs(dx), abs(dy)) > coarse_px) else FINE
-        cmds = {"yaw": self._axis_command("yaw", dx, now, result.get('turning', False)),
-                "pitch": self._axis_command("pitch", dy, now)}
+        visible = result.get('valid', True)
+        cmds = {"yaw": self._axis_command("yaw", dx, now, result.get('turning', False), visible),
+                "pitch": self._axis_command("pitch", dy, now, visible=visible)}
+        self._previous_error = {'yaw': dx if visible else 0., 'pitch': dy if visible else 0.}
         return self._emit(dx, dy, cmds)
 
     def status_line(self):
@@ -3407,6 +3450,7 @@ class GimbalAim:
         return float(getattr(self.cfg, "DEADBAND_PX", 2.0))
 
     def _on_lost(self, now):
+        self._previous_error = {'yaw': 0., 'pitch': 0.}
         self._guard_error = {"yaw": None, "pitch": None}
         self._diverge = {"yaw": 0, "pitch": 0}
         self._lost += 1
@@ -3443,7 +3487,7 @@ class GimbalAim:
             self._capture_after[name] = now
             self._direction[name] = 0.
 
-    def _axis_command(self, axis, error, now, turning=False):
+    def _axis_command(self, axis, error, now, turning=False, visible=True):
         cfg = self.cfg
         if self.state == FAULT:
             self._gate[axis] = "fault"
@@ -3460,7 +3504,9 @@ class GimbalAim:
         if abs(error) <= self._deadband():
             self._gate[axis] = "dead"
             return None
-        interval = float(getattr(cfg, "COMMAND_INTERVAL_S", 0.08))
+        fine = (cfg.FINE_TRACK_ENABLED and visible and not turning
+                and abs(error) < cfg.COARSE_PX and self.controller is None)
+        interval = cfg.FINE_INTERVAL_S if fine else cfg.COMMAND_INTERVAL_S
         if now - self.last_command_time[axis] < interval:
             self._gate[axis] = "interval"
             return None
@@ -3491,7 +3537,11 @@ class GimbalAim:
                 self._gate[axis] = "scale"
                 self.fault("invalid_scale:"+axis)
                 return None
-            pulses = min(max_pulses, max(1, int(round(abs(error) * ppp * self._gain(axis, error)))))
+            gain = self._gain(axis, error)
+            previous = self._previous_error[axis]
+            if fine and previous*error > 0 and abs(previous) > self._deadband():
+                gain = max(gain, min(1., cfg.FINE_GAIN_FLOOR))
+            pulses = min(max_pulses, max(1, int(round(abs(error) * ppp * gain))))
             ccw = error * sign > 0
         if not math.isfinite(sign) or abs(sign) != 1:
             self._gate[axis] = "dir"
@@ -3503,9 +3553,13 @@ class GimbalAim:
         # 速度按"误差大走得快、误差小走得慢"排，斜坡时间固定；驱动器自己完成
         # 加速—匀速—减速，一条指令就是一次完整动作，不会一顿一顿。
         ramp = cfg.TURN_RAMP_S if turning else float(getattr(cfg, "AIM_RAMP_S", 0.12))
+        if fine:
+            ramp = cfg.FINE_RAMP_S
         rpm, acc = speed_profile(cfg.AIM_MAX_DEG_S if turning else self._speed(error), ramp)
         self._direction[axis] = error
-        self._busy_until[axis] = now+estimate_move_seconds(pulses, rpm, acc, getattr(cfg, "MOTOR_PULSES_PER_REV", 3200))+getattr(cfg, "AIM_MOTION_MARGIN_S", .03)
+        margin = cfg.FINE_MARGIN_S if fine else cfg.AIM_MOTION_MARGIN_S
+        self._busy_until[axis] = now + estimate_move_seconds(
+            pulses, rpm, acc, cfg.MOTOR_PULSES_PER_REV) + margin
         return ccw, pulses, rpm, acc
 
 
@@ -3518,7 +3572,8 @@ class VisionControl:
     与 `stop_motion` 走执行层；本类不直接写串口。
     """
 
-    def __init__(self, cfg, link=None, aim=None, clock=None, calibrate=None, imu=None):
+    def __init__(self, cfg, link=None, aim=None, clock=None, calibrate=None, imu=None,
+                 task_menu=False):
         self.cfg, self.link, self.aim = cfg, link, aim
         self._clock = clock if clock is not None else time
         self.detector = RectangleCenterDetector(cfg)
@@ -3536,12 +3591,17 @@ class VisionControl:
         self._action_steps = ()
         self._action_index = 0
         self._action_ready_at = 0.0
-        self._manual_hold = not getattr(cfg, 'AUTO_TRACK_ON_BOOT', True)
+        self.task_menu = task_menu
+        self.task = None
+        self.task_started = None
+        self.task_found_s = None
+        self.task_end = None
+        self._manual_hold = task_menu or not getattr(cfg, 'AUTO_TRACK_ON_BOOT', True)
         self._cmd_prints = 0
         self._last_enable = -1e9        # 使能心跳：驱动器与应用同时上电时，第一帧可能丢
         # 开机自标定：拿到第一段稳定目标后自己走四步探针，测换算系数与方向。
         auto = bool(getattr(cfg, 'AUTO_CALIBRATE', False)) if calibrate is None else bool(calibrate)
-        self._calib_done = not (auto and link is not None and aim is not None)
+        self._calib_done = task_menu or not (auto and link is not None and aim is not None)
         self._boot_search = (cfg.AUTO_SEARCH_ON_BOOT and self._calib_done and
                              not self._manual_hold and cfg.GIMBAL_CALIBRATED)
         self._resume_after = -1e9
@@ -3698,23 +3758,49 @@ class VisionControl:
                 'PULSE_PER_PX_%s=%.4f DIR_SIGN_%s=%+d' %
                 (a.upper(), v[0], a.upper(), v[1]) for a, v in sorted(c['result'].items())))
 
-    def request_action(self, name):
+    def request_action(self, name, pressed_at=None):
         """May be called from the camera/touch thread; UART work stays in this worker."""
-        if name not in ('search', 'self_test', 'stop'):
+        if name not in ('search', 'self_test', 'stop', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5'):
             raise ValueError('unknown gimbal action: ' + str(name))
+        if name == 'Q1':
+            return  # 保留给小车，不打断当前项目
+        stamp = self._clock.perf_counter() if pressed_at is None else pressed_at
         with self._action_lock:
-            self._requested_action = name
+            if self._requested_action is None or self._requested_action[0] != 'stop':
+                self._requested_action = (name, stamp)
 
     def _take_action(self):
         with self._action_lock:
             name, self._requested_action = self._requested_action, None
-        return name
+        return name or (None, None)
+
+    def _start_request(self, name, stamp, now):
+        self.task = self.task_started = self.task_found_s = self.task_end = None
+        if name.startswith('Q'):
+            self.task, self.task_started = name, stamp
+            self._start_action('search', now)
+            if not self._action:
+                self.task_end = 'DISABLED'
+                self._manual_hold = True
+        else:
+            self._start_action(name, now)
+
+    def _end_search(self, reason, now):
+        if not self._stop_motion(now):
+            return
+        self.heading.reset()
+        self._action = None
+        self._manual_hold = True
+        self.task_end = reason
+        self.aim.update({'aim_valid': False}, now=now)
+        print('[gimbal] %s %s' % (self.task or 'search', reason))
 
     def _start_action(self, name, now):
         self._boot_search = False
         self.heading.reset()
         if not self._stop_motion(now):
             return
+        self.stale_stopped = True
         self._action = None
         if name == 'stop':
             self._manual_hold = True
@@ -3751,10 +3837,19 @@ class VisionControl:
         print('[gimbal] %s started, angle=%.1f deg' % (name, angle))
 
     def _advance_action(self, result, now):
+        if self.task:
+            if now - self.task_started >= self.cfg.TASK_SEARCH_S:
+                self._end_search('TIMEOUT', now)
+                return
+            if result is not None and result['captured_at'] < self.task_started:
+                return  # 按下前采到的画面不计入本题
         if self._action == 'search' and result and result.get('valid') and not result.get('hold'):
             if not self._stop_motion(now):
                 return
             self._action = None
+            if self.task:
+                self.task_found_s = now - self.task_started
+                print('[task] %s found %.3fs' % (self.task, self.task_found_s))
             self.aim.reset()
             self._resume_after = now
             self.stale_stopped = True
@@ -3765,21 +3860,21 @@ class VisionControl:
         if self._action == 'search' and result is None:
             # 没有新画面时不能开始下一段。摄像头断流时中止本次搜索。
             if self._action_index and now-self.last_capture > self.cfg.RESULT_MAX_AGE_S:
-                if not self._stop_motion(now):
-                    return
-                self._action = None
-                self._manual_hold = True
-                print('[gimbal] search stopped: camera stale')
+                self._end_search('CAMERA STALE', now)
             return
         if now < self._action_ready_at:
             return
         if self._action_index >= len(self._action_steps):
+            if self.task:
+                return  # 扫完仍在原点观察，直至 3 秒到期
             print('[gimbal] %s complete' % self._action)
             self._manual_hold = self._action != 'search'
             self._action = None
             return
         axis, ccw, pulses = self._action_steps[self._action_index]
         rpm, acc = int(self.cfg.MANUAL_RPM), int(self.cfg.MANUAL_ACC)
+        if self.task:
+            acc = self.cfg.TASK_SCAN_ACC
         if not 0 < rpm <= 5000 or not 0 < acc <= 255:
             self.aim.fault('invalid_manual_speed')
             self._stop_motion(now)
@@ -3791,8 +3886,9 @@ class VisionControl:
             return
         self.commands.update(applied)
         self._action_index += 1
+        settle = self.cfg.TASK_SETTLE_S if self.task else self.cfg.MANUAL_SETTLE_S
         self._action_ready_at = (now + estimate_move_seconds(pulses, rpm, acc,
-                                 self.cfg.MOTOR_PULSES_PER_REV) + self.cfg.MANUAL_SETTLE_S)
+                                 self.cfg.MOTOR_PULSES_PER_REV) + settle)
 
     def process(self, gray, captured_at):
         started = self._clock.perf_counter()
@@ -3821,7 +3917,8 @@ class VisionControl:
             self.last_capture = captured_at
         self._control(output, now, new_measurement=fresh)
         output.update(aim_state=self.aim.state if self.aim else None, cmds=dict(self.commands),
-                      control_source=self.control_source)
+                      control_source=self.control_source, task=self.task,
+                      found_s=self.task_found_s, task_end=self.task_end)
         return output
 
     def idle(self):
@@ -3832,6 +3929,15 @@ class VisionControl:
             return 'FAULT'
         if not self._calib_done:
             return 'CALIB'
+        if self.task:
+            if self.task_end:
+                return '%s %s' % (self.task, self.task_end)
+            if self.task_found_s is None:
+                left = max(0., self.cfg.TASK_SEARCH_S - (self._clock.perf_counter()-self.task_started))
+                return '%s SEARCH %.1fs' % (self.task, left)
+            return '%s FOUND %.2fs  %s' % (self.task, self.task_found_s, self.aim.state)
+        if self.task_menu and self._manual_hold:
+            return 'SELECT  Q2 - Q5' if self.aim else 'VISION ONLY'
         return self._action.upper() if self._action else (self.aim.state if self.aim else 'vision')
 
     def _stop_motion(self, now, axis=None):
@@ -3848,17 +3954,25 @@ class VisionControl:
         # FAULT before poll: even E2 re-enable is forbidden once motion is faulted.
         if aim.state == 'FAULT':
             return
+        requested, pressed_at = self._take_action()
+        if self.task_menu and requested == 'stop':
+            self._start_request('stop', pressed_at, now)
+            return
+        if self.task_menu and self._manual_hold and requested is None:
+            return  # 选题待机期间不发送使能心跳
         # 使能心跳：驱动器上电比应用慢时，开机那一帧 F3 会丢，之后永远不动。
         # 每 2s 补一次，代价可忽略；收不到回帧也不影响（开环发令）。
         if now - self._last_enable > 2.0:
             self._last_enable = now
-            link.enable(now=now)
+            if link.enable(now=now) is False:
+                self._stop_motion(now)
+                aim.fault('enable_failed')
+                return
         feedback = link.poll(now)
         if feedback and feedback.get('fault'):
             self._stop_motion(now)
             aim.fault('link:%s' % feedback.get('reason'))
             return
-        requested = self._take_action()
         if requested is None and self._boot_search and new_measurement:
             self._boot_search = False
             if not result.get('valid') or result.get('hold'):
@@ -3867,7 +3981,7 @@ class VisionControl:
             if not self._calib_done:
                 self._calib_abort('按键打断', now)
                 self._calib_done = True
-            self._start_action(requested, now)
+            self._start_request(requested, pressed_at, now)
             if aim.state == 'FAULT':
                 return
         if self._action is not None:
@@ -3954,7 +4068,7 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
         if buttons is not None:
             action = buttons.poll(started)
             if action is not None:
-                controller.request_action(action)
+                controller.request_action(action, started)
         gray, captured, read_ms = poller.poll()
         if worker.error is not None:
             raise RuntimeError('vision worker failed: ' + worker.error)
@@ -4051,20 +4165,20 @@ def run():
         if cfg.ENABLE_GIMBAL:
             link = state['link'] = StepperLink(cfg, clock=clock)
             aim = state['aim'] = GimbalAim(cfg)
-            if link.enable() is False:
+            if not cfg.TASK_MENU and link.enable() is False:
                 aim.fault('enable_failed')
-            print('[gimbal] enabled yaw=%s(ID%d) pitch=%s(ID%d) acc=%d' %
+            print('[gimbal] configured yaw=%s(ID%d) pitch=%s(ID%d) acc=%d' %
                   (cfg.YAW_DEV, cfg.ADDR_YAW, cfg.PITCH_DEV, cfg.ADDR_PITCH, cfg.ACC_TRACK))
         preview = state['preview'] = Preview(cfg, clock=clock)
         if getattr(cfg, 'ENABLE_TOUCH_BUTTONS', False) and preview.enabled:
             try:
-                state['buttons'] = TouchButtons(preview.width, preview.height)
+                state['buttons'] = TouchButtons(preview.width, preview.height, task_menu=cfg.TASK_MENU)
                 preview.buttons = state['buttons']
             except Exception as exc:
                 print('[touch] unavailable: %s' % exc)
         state['imu'] = CameraIMU.open(cfg, clock) if cfg.ENABLE_GIMBAL else None
         controller = state['controller'] = VisionControl(cfg, state['link'], state['aim'],
-                                                        clock=clock, imu=state['imu'])
+                                                        clock=clock, imu=state['imu'], task_menu=cfg.TASK_MENU)
         worker = state['worker'] = LatestFrameWorker(controller.process, controller.idle,
                                                     cfg.VISION_ASYNC, clock=clock)
         print('[rect-center] %s search_width=%d tape=%.0fmm edge=%d refine=%d track_radius=%d '

@@ -178,7 +178,7 @@ def draw_laser_overlay(canvas, laser, result=None, scale=1.0, use_raw=False):
     found = bool(laser.get("found"))
     # 第 1 行：光斑位置与来源（fixed=标定常量 / 实测 peak,area / 丢失原因）。
     if laser.get("reason") == "fixed":
-        line1 = "LASER (%d,%d) [fixed/calib]" % (round(laser["u"]), round(laser["v"]))
+        line1 = "REF (%d,%d) [fixed]" % (round(laser["u"]), round(laser["v"]))
     elif found:
         line1 = "LASER (%d,%d) peak=%d area=%d" % (
             round(laser["u"]), round(laser["v"]), round(laser["peak"]), laser.get("area", 0))
@@ -263,23 +263,31 @@ def _open_display(display_module, stream):
 
 # ------------------------------------------------------------------ 显示
 class TouchButtons:
-    """Three edge-triggered on-screen controls; touch is read on the camera thread."""
+    """按下沿派发。主界面用于选题，调试模式保留原有三键。"""
 
     LABELS = (('self_test', 'TEST'), ('search', 'SEARCH'), ('stop', 'STOP'))
+    TASKS = (('Q1', 'Q1'), ('Q2', 'Q2'), ('Q3', 'Q3'), ('Q4', 'Q4'), ('Q5', 'Q5'),
+             ('stop', 'STOP'))
 
-    def __init__(self, width, height, touch=None):
+    def __init__(self, width, height, touch=None, task_menu=False):
         if touch is None:
             from maix import touchscreen
             touch = touchscreen.TouchScreen()
         self.touch = touch
         self.width, self.height = int(width), int(height)
         self._down = False
-        self._down_at = 0.0
+        self.task_menu = task_menu
+        self.labels = self.TASKS if task_menu else self.LABELS
         self._flash = None
         self._flash_until = 0.0
         self._label_size = {}          # 标签文字尺寸缓存：字体字号固定，量一次就够
 
     def _rects(self):
+        if self.task_menu:
+            gap, margin, height = 6, 6, 52
+            width = (self.width-2*margin-5*gap)//6
+            return [(margin+i*(width+gap), self.height-height-margin, width, height)
+                    for i in range(6)]
         gap, margin, height = 8, 8, 38
         width = min(104, max(65, (self.width-2*margin-2*gap)//3))
         return [(margin+i*(width+gap), self.height-height-margin, width, height)
@@ -295,10 +303,10 @@ class TouchButtons:
         if not pressed:
             self._down = False
             return None
-        if self._down and now-self._down_at <= 2.0:
+        if self._down:
             return None
-        self._down, self._down_at = True, now
-        for (name, _), (rx, ry, rw, rh) in zip(self.LABELS, self._rects()):
+        self._down = True
+        for (name, _), (rx, ry, rw, rh) in zip(self.labels, self._rects()):
             if rx <= x < rx+rw and ry <= y < ry+rh:
                 self._flash, self._flash_until = name, now+0.25
                 print('[touch] %s' % name)
@@ -306,23 +314,31 @@ class TouchButtons:
         print('[touch] no button at %d,%d' % (x, y))
         return None
 
-    def draw(self, canvas, now):
+    def draw(self, canvas, now, status=''):
         scale_x = canvas.shape[1]/float(self.width)
         scale_y = canvas.shape[0]/float(self.height)
-        for (name, label), (x, y, w, h) in zip(self.LABELS, self._rects()):
+        for (name, label), (x, y, w, h) in zip(self.labels, self._rects()):
             x, y = round(x*scale_x), round(y*scale_y)
             w, h = round(w*scale_x), round(h*scale_y)
             active = name == self._flash and now < self._flash_until
             color = (45, 140, 45) if active else ((45, 45, 155) if name == 'stop' else (55, 55, 55))
+            ink = (255, 255, 255)
+            if self.task_menu:
+                selected = (status or '').startswith(name+' ')
+                if name == 'Q1':
+                    color, ink = (44, 42, 40), (141, 141, 141)
+                elif name != 'stop':
+                    color = (90, 123, 26) if selected or active else (90, 61, 34)
+            font = .68 if self.task_menu else .48
             cv2.rectangle(canvas, (x, y), (x+w, y+h), color, -1)
             cv2.rectangle(canvas, (x, y), (x+w, y+h), (220, 220, 220), 1)
             size = self._label_size.get(label)
             if size is None:
                 size = self._label_size[label] = cv2.getTextSize(
-                    label, cv2.FONT_HERSHEY_SIMPLEX, .48, 1)[0]
+                    label, cv2.FONT_HERSHEY_SIMPLEX, font, 1)[0]
             tw, th = size
             cv2.putText(canvas, label, (x+(w-tw)//2, y+(h+th)//2),
-                        cv2.FONT_HERSHEY_SIMPLEX, .48, (255, 255, 255), 1, cv2.LINE_AA)
+                        cv2.FONT_HERSHEY_SIMPLEX, font, ink, 1, cv2.LINE_AA)
 
 
 class Preview:
@@ -552,7 +568,7 @@ class Preview:
         with self._cond:
             self._free.append(job[0])
 
-    def _blit(self, view, canvas, status, now):
+    def _blit(self, view, canvas, status, now, fps=0., age=0.):
         """等比缩放 + 居中（不拉伸），叠状态条与触摸按钮。
 
         `view is canvas` 表示标注已经就地画进画布（尺寸必然一致），这时整幅拷贝可以整段跳过。
@@ -567,13 +583,20 @@ class Preview:
                 canvas[:] = 0                               # 只有真存在黑边时才需要刷黑背景
             canvas[oy:oy + nh, ox:ox + nw] = (
                 view if (nw, nh) == (vw, vh) else cv2.resize(view, (nw, nh)))
-        if status:
+        if self.buttons is not None and self.buttons.task_menu:
+            y = int(self.render_height*(1-88/self.buttons.height))
+            cv2.rectangle(canvas, (0, y), (self.render_width, self.render_height), (26, 22, 18), -1)
+            cv2.putText(canvas, status or 'WAIT', (8, y+20), cv2.FONT_HERSHEY_SIMPLEX,
+                        .53, (180, 238, 255), 1, cv2.LINE_AA)
+            cv2.putText(canvas, 'DET %.0f FPS  %.0f ms' % (fps, age*1000), (self.render_width-172, y+20),
+                        cv2.FONT_HERSHEY_SIMPLEX, .43, (193, 183, 168), 1, cv2.LINE_AA)
+        elif status:
             # 左下角状态串（aim 状态机名 / HOLD / FAULT）。
             status_y = self.render_height - (58 if self.buttons is not None else 8)
             cv2.putText(canvas, status, (8, status_y),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
         if self.buttons is not None:
-            self.buttons.draw(canvas, now)
+            self.buttons.draw(canvas, now, status)
 
     def _paint(self, job):
         """显示线程里真正的绘制：标注 → letterbox → 画布。返回画布；异常交调用方降级。"""
@@ -598,13 +621,14 @@ class Preview:
                                    min(1., self.render_width / float(frame.shape[1])),
                                    use_raw=use_raw)
             # Keep the performance line above Preview's bottom status line.
-            cv2.putText(view, 'disp %.1f low1 %.1f det %.1f age %.0fms' %
-                        (self.fps, self.low1, fps, age * 1000),
-                        (8, view.shape[0]-30), cv2.FONT_HERSHEY_SIMPLEX, .40, (0, 255, 255), 1)
+            if self.buttons is None or not self.buttons.task_menu:
+                cv2.putText(view, 'disp %.1f low1 %.1f det %.1f age %.0fms' %
+                            (self.fps, self.low1, fps, age * 1000),
+                            (8, view.shape[0]-30), cv2.FONT_HERSHEY_SIMPLEX, .40, (0, 255, 255), 1)
         else:
             # 降级：只贴原帧。灰度帧先转 BGR（画布是 3 通道）。
             view = frame if frame.ndim == 3 else cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
-        self._blit(view, canvas, status, now)
+        self._blit(view, canvas, status, now, fps, age)
         ms = (self._clock.perf_counter() - started) * 1000.0
         with self._cond:
             self._paint_times.append(ms)

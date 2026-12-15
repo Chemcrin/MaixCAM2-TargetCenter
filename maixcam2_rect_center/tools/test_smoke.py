@@ -127,6 +127,12 @@ def main():
                   all(r.valid and abs(r.raw_u-320) < 3 and abs(r.raw_v-240) < 3
                       for r in frames))
 
+    # 远处靶纸的黑带与背景相连，只有内轮廓，内框约占 2.3%。
+    distant = np.full((480, 640), 20, np.uint8)
+    cv2.rectangle(distant, (268, 206), (372, 274), 210, -1)
+    small = detect_black_frame(distant)
+    check("内框按胶带面积折算", small.valid and small.outer_inferred and
+          _center_error(small, (320, 240)) <= 2.)
     print("[smoke] 2. 负样本：空白画面应判 no_proposal，不得伪检出")
     res = detect_black_frame(np.full((480, 640), 235, np.uint8))
     check("invalid", not res.valid, repr(res))

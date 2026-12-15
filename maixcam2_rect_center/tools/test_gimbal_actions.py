@@ -177,6 +177,86 @@ class ActionsTest(unittest.TestCase):
         self.assertIn(('stop', None), self.link.calls)
 
 
+class TaskTest(unittest.TestCase):
+    def setUp(self):
+        self.clock, self.link = Clock(), Link()
+        self.control = VisionControl(Config, self.link, GimbalAim(Config), self.clock,
+                                     task_menu=True)
+
+    def frame(self, t, valid=False, dx=0, age=0):
+        self.clock.now = t
+        return self.control.accept_result(dict(valid=valid, aim_valid=valid,
+                                               dx=dx, dy=0), t-age)
+
+    def test_wait_and_buttons(self):
+        self.frame(1., True, 40)
+        self.control.request_action('Q1')
+        self.frame(1.2)
+        self.assertFalse(self.link.calls)
+        self.assertIn('SELECT', self.control.status())
+        class Touch:
+            def read(self):
+                return self.value
+        touch = Touch()
+        buttons = TouchButtons(640, 480, touch, task_menu=True)
+        for label, rect in zip(('Q1','Q2','Q3','Q4','Q5','stop'), buttons._rects()):
+            x, y, w, h = rect
+            touch.value = (x+w//2, y+h//2, True)
+            self.assertEqual(buttons.poll(1.), label)
+            self.assertIsNone(buttons.poll(5.))
+            touch.value = (0, 0, False)
+            buttons.poll(6.)
+
+    def test_questions_acquire_and_track(self):
+        for name in ('Q2', 'Q3', 'Q4', 'Q5'):
+            self.setUp()
+            self.control.request_action(name)
+            self.frame(1.03, True, 20, age=.06)  # 旧帧不可抢答
+            self.assertIsNone(self.control.task_found_s)
+            self.assertFalse(any(c[0]=='move' for c in self.link.calls))
+            self.assertTrue(self.frame(1.1)['cmds']['yaw'][0])
+            result = self.frame(1.25, True, 10)
+            self.assertAlmostEqual(result['found_s'], .25)
+            self.assertEqual(result['task'], name)
+            self.assertEqual(self.link.calls[-1], ('stop', None))
+            self.assertIsNotNone(self.frame(1.35, True, 10)['cmds']['yaw'])
+            self.assertIsNotNone(self.frame(4.5, True, 10)['cmds']['yaw'])
+            self.control.request_action('stop')
+            self.control.request_action('Q5')
+            self.assertIsNone(self.frame(4.6, True, 10)['cmds']['yaw'])
+            self.assertIsNone(self.control.task)
+
+    def test_timeout_from_press_and_retry(self):
+        self.control.request_action('Q2')
+        for i in range(1,75):
+            self.frame(1+i*.04)
+        self.assertEqual([c[2] for c in self.link.calls if c[0]=='move'],
+                         [True, False, False, True])
+        self.clock.now = 4.
+        self.control.idle()
+        self.assertEqual(self.control.task_end, 'TIMEOUT')
+        before = len(self.link.calls)
+        self.frame(4.2, True, 30)
+        self.assertEqual(len(self.link.calls), before)
+        self.control.request_action('Q4')
+        result = self.frame(4.3, True, 20)
+        self.assertAlmostEqual(result['found_s'], .1)
+        self.assertIsNone(result['task_end'])
+
+    def test_fine_command_uses_new_exposure_and_keeps_deadband(self):
+        self.control.request_action('Q5')
+        self.frame(1.01, True)
+        self.assertIsNone(self.frame(1.06, True, 1.8)['cmds']['yaw'])
+        first = self.frame(1.10, True, 8)['cmds']['yaw']
+        self.assertIsNotNone(first)
+        self.assertIsNone(self.frame(1.14, True, 8, age=.035)['cmds']['yaw'])
+        second = self.frame(1.16, True, 8)['cmds']['yaw']
+        self.assertGreaterEqual(second[1], first[1])
+        self.assertGreater(second[3], 0)
+        self.assertIsNone(self.frame(1.17, True, -4)['cmds']['yaw'])
+        self.assertEqual(self.link.calls[-1], ('stop', 'yaw'))
+
+
 class HeadingTest(unittest.TestCase):
     def setUp(self):
         self.clock, self.link = Clock(), Link()

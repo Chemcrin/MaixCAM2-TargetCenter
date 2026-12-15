@@ -39,7 +39,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.5.0-2026-12-15"
+BUILD_ID = "2.6.0-2026-12-15"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -328,10 +328,14 @@ class RectangleCenterDetector:
         单帧预算只作用在它后面（候选验证、第二档阈值）。这一层真正的贵点是每条轮廓两次
         图像库调用（boundingRect + contourArea），要提速应改这里，但要单独一轮、单独验。
         """
-        min_area = max(self.min_contour_area, mask.size * self.min_area_ratio)
+        # MIN_AREA_RATIO 以外框计。内框天生小一圈，按纸面与胶带的面积比折算。
+        inner_ratio = ((1 - 2*self.tape_mm/self.long_mm) *
+                       (1 - 2*self.tape_mm/self.short_mm))
         max_area = mask.size * self.max_area_ratio
         candidates = []
         for source, kind, limit in ((mask, "outer", None), (cv2.bitwise_not(mask), "inner", self.max_contours)):
+            factor = inner_ratio if kind == 'inner' else 1.
+            min_area = max(self.min_contour_area, mask.size * self.min_area_ratio * factor)
             contours = cv2.findContours(source, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2]
             if limit is not None:
                 contours = contours[:limit]
@@ -722,6 +726,7 @@ class GimbalAim:
         self._capture_after = {"yaw": -1e9, "pitch": -1e9}
         self._direction = {"yaw": 0., "pitch": 0.}
         self._last_measurement_time = None
+        self._previous_error = {'yaw': 0., 'pitch': 0.}
         self._stops = []
         self._guard_error = {"yaw": None, "pitch": None}
         self._diverge = {"yaw": 0, "pitch": 0}
@@ -773,6 +778,7 @@ class GimbalAim:
             if captured <= self._last_measurement_time:
                 return self._emit(dx, dy, {"yaw": None, "pitch": None})
             if captured-self._last_measurement_time > getattr(self.cfg, "AIM_HISTORY_MAX_GAP_S", .30):
+                self._previous_error = {'yaw': 0., 'pitch': 0.}
                 self._jump = {"yaw": 0, "pitch": 0}
                 self._guard_error = {"yaw": None, "pitch": None}
                 self._diverge = {"yaw": 0, "pitch": 0}
@@ -785,12 +791,15 @@ class GimbalAim:
                 self._capture_after[axis] = now
         deadband = self._deadband()
         if abs(dx) <= deadband and abs(dy) <= deadband:
+            self._previous_error = {'yaw': 0., 'pitch': 0.}
             self.state = SETTLE
             return self._emit(dx, dy, {"yaw": None, "pitch": None})
         coarse_px = float(getattr(self.cfg, "COARSE_PX", 0.0))
         self.state = COARSE if (coarse_px > 0 and max(abs(dx), abs(dy)) > coarse_px) else FINE
-        cmds = {"yaw": self._axis_command("yaw", dx, now, result.get('turning', False)),
-                "pitch": self._axis_command("pitch", dy, now)}
+        visible = result.get('valid', True)
+        cmds = {"yaw": self._axis_command("yaw", dx, now, result.get('turning', False), visible),
+                "pitch": self._axis_command("pitch", dy, now, visible=visible)}
+        self._previous_error = {'yaw': dx if visible else 0., 'pitch': dy if visible else 0.}
         return self._emit(dx, dy, cmds)
 
     def status_line(self):
@@ -818,6 +827,7 @@ class GimbalAim:
         return float(getattr(self.cfg, "DEADBAND_PX", 2.0))
 
     def _on_lost(self, now):
+        self._previous_error = {'yaw': 0., 'pitch': 0.}
         self._guard_error = {"yaw": None, "pitch": None}
         self._diverge = {"yaw": 0, "pitch": 0}
         self._lost += 1
@@ -854,7 +864,7 @@ class GimbalAim:
             self._capture_after[name] = now
             self._direction[name] = 0.
 
-    def _axis_command(self, axis, error, now, turning=False):
+    def _axis_command(self, axis, error, now, turning=False, visible=True):
         cfg = self.cfg
         if self.state == FAULT:
             self._gate[axis] = "fault"
@@ -871,7 +881,9 @@ class GimbalAim:
         if abs(error) <= self._deadband():
             self._gate[axis] = "dead"
             return None
-        interval = float(getattr(cfg, "COMMAND_INTERVAL_S", 0.08))
+        fine = (cfg.FINE_TRACK_ENABLED and visible and not turning
+                and abs(error) < cfg.COARSE_PX and self.controller is None)
+        interval = cfg.FINE_INTERVAL_S if fine else cfg.COMMAND_INTERVAL_S
         if now - self.last_command_time[axis] < interval:
             self._gate[axis] = "interval"
             return None
@@ -902,7 +914,11 @@ class GimbalAim:
                 self._gate[axis] = "scale"
                 self.fault("invalid_scale:"+axis)
                 return None
-            pulses = min(max_pulses, max(1, int(round(abs(error) * ppp * self._gain(axis, error)))))
+            gain = self._gain(axis, error)
+            previous = self._previous_error[axis]
+            if fine and previous*error > 0 and abs(previous) > self._deadband():
+                gain = max(gain, min(1., cfg.FINE_GAIN_FLOOR))
+            pulses = min(max_pulses, max(1, int(round(abs(error) * ppp * gain))))
             ccw = error * sign > 0
         if not math.isfinite(sign) or abs(sign) != 1:
             self._gate[axis] = "dir"
@@ -914,9 +930,13 @@ class GimbalAim:
         # 速度按"误差大走得快、误差小走得慢"排，斜坡时间固定；驱动器自己完成
         # 加速—匀速—减速，一条指令就是一次完整动作，不会一顿一顿。
         ramp = cfg.TURN_RAMP_S if turning else float(getattr(cfg, "AIM_RAMP_S", 0.12))
+        if fine:
+            ramp = cfg.FINE_RAMP_S
         rpm, acc = speed_profile(cfg.AIM_MAX_DEG_S if turning else self._speed(error), ramp)
         self._direction[axis] = error
-        self._busy_until[axis] = now+estimate_move_seconds(pulses, rpm, acc, getattr(cfg, "MOTOR_PULSES_PER_REV", 3200))+getattr(cfg, "AIM_MOTION_MARGIN_S", .03)
+        margin = cfg.FINE_MARGIN_S if fine else cfg.AIM_MOTION_MARGIN_S
+        self._busy_until[axis] = now + estimate_move_seconds(
+            pulses, rpm, acc, cfg.MOTOR_PULSES_PER_REV) + margin
         return ccw, pulses, rpm, acc
 
 
@@ -929,7 +949,8 @@ class VisionControl:
     与 `stop_motion` 走执行层；本类不直接写串口。
     """
 
-    def __init__(self, cfg, link=None, aim=None, clock=None, calibrate=None, imu=None):
+    def __init__(self, cfg, link=None, aim=None, clock=None, calibrate=None, imu=None,
+                 task_menu=False):
         self.cfg, self.link, self.aim = cfg, link, aim
         self._clock = clock if clock is not None else time
         self.detector = RectangleCenterDetector(cfg)
@@ -947,12 +968,17 @@ class VisionControl:
         self._action_steps = ()
         self._action_index = 0
         self._action_ready_at = 0.0
-        self._manual_hold = not getattr(cfg, 'AUTO_TRACK_ON_BOOT', True)
+        self.task_menu = task_menu
+        self.task = None
+        self.task_started = None
+        self.task_found_s = None
+        self.task_end = None
+        self._manual_hold = task_menu or not getattr(cfg, 'AUTO_TRACK_ON_BOOT', True)
         self._cmd_prints = 0
         self._last_enable = -1e9        # 使能心跳：驱动器与应用同时上电时，第一帧可能丢
         # 开机自标定：拿到第一段稳定目标后自己走四步探针，测换算系数与方向。
         auto = bool(getattr(cfg, 'AUTO_CALIBRATE', False)) if calibrate is None else bool(calibrate)
-        self._calib_done = not (auto and link is not None and aim is not None)
+        self._calib_done = task_menu or not (auto and link is not None and aim is not None)
         self._boot_search = (cfg.AUTO_SEARCH_ON_BOOT and self._calib_done and
                              not self._manual_hold and cfg.GIMBAL_CALIBRATED)
         self._resume_after = -1e9
@@ -1109,23 +1135,49 @@ class VisionControl:
                 'PULSE_PER_PX_%s=%.4f DIR_SIGN_%s=%+d' %
                 (a.upper(), v[0], a.upper(), v[1]) for a, v in sorted(c['result'].items())))
 
-    def request_action(self, name):
+    def request_action(self, name, pressed_at=None):
         """May be called from the camera/touch thread; UART work stays in this worker."""
-        if name not in ('search', 'self_test', 'stop'):
+        if name not in ('search', 'self_test', 'stop', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5'):
             raise ValueError('unknown gimbal action: ' + str(name))
+        if name == 'Q1':
+            return  # 保留给小车，不打断当前项目
+        stamp = self._clock.perf_counter() if pressed_at is None else pressed_at
         with self._action_lock:
-            self._requested_action = name
+            if self._requested_action is None or self._requested_action[0] != 'stop':
+                self._requested_action = (name, stamp)
 
     def _take_action(self):
         with self._action_lock:
             name, self._requested_action = self._requested_action, None
-        return name
+        return name or (None, None)
+
+    def _start_request(self, name, stamp, now):
+        self.task = self.task_started = self.task_found_s = self.task_end = None
+        if name.startswith('Q'):
+            self.task, self.task_started = name, stamp
+            self._start_action('search', now)
+            if not self._action:
+                self.task_end = 'DISABLED'
+                self._manual_hold = True
+        else:
+            self._start_action(name, now)
+
+    def _end_search(self, reason, now):
+        if not self._stop_motion(now):
+            return
+        self.heading.reset()
+        self._action = None
+        self._manual_hold = True
+        self.task_end = reason
+        self.aim.update({'aim_valid': False}, now=now)
+        print('[gimbal] %s %s' % (self.task or 'search', reason))
 
     def _start_action(self, name, now):
         self._boot_search = False
         self.heading.reset()
         if not self._stop_motion(now):
             return
+        self.stale_stopped = True
         self._action = None
         if name == 'stop':
             self._manual_hold = True
@@ -1162,10 +1214,19 @@ class VisionControl:
         print('[gimbal] %s started, angle=%.1f deg' % (name, angle))
 
     def _advance_action(self, result, now):
+        if self.task:
+            if now - self.task_started >= self.cfg.TASK_SEARCH_S:
+                self._end_search('TIMEOUT', now)
+                return
+            if result is not None and result['captured_at'] < self.task_started:
+                return  # 按下前采到的画面不计入本题
         if self._action == 'search' and result and result.get('valid') and not result.get('hold'):
             if not self._stop_motion(now):
                 return
             self._action = None
+            if self.task:
+                self.task_found_s = now - self.task_started
+                print('[task] %s found %.3fs' % (self.task, self.task_found_s))
             self.aim.reset()
             self._resume_after = now
             self.stale_stopped = True
@@ -1176,21 +1237,21 @@ class VisionControl:
         if self._action == 'search' and result is None:
             # 没有新画面时不能开始下一段。摄像头断流时中止本次搜索。
             if self._action_index and now-self.last_capture > self.cfg.RESULT_MAX_AGE_S:
-                if not self._stop_motion(now):
-                    return
-                self._action = None
-                self._manual_hold = True
-                print('[gimbal] search stopped: camera stale')
+                self._end_search('CAMERA STALE', now)
             return
         if now < self._action_ready_at:
             return
         if self._action_index >= len(self._action_steps):
+            if self.task:
+                return  # 扫完仍在原点观察，直至 3 秒到期
             print('[gimbal] %s complete' % self._action)
             self._manual_hold = self._action != 'search'
             self._action = None
             return
         axis, ccw, pulses = self._action_steps[self._action_index]
         rpm, acc = int(self.cfg.MANUAL_RPM), int(self.cfg.MANUAL_ACC)
+        if self.task:
+            acc = self.cfg.TASK_SCAN_ACC
         if not 0 < rpm <= 5000 or not 0 < acc <= 255:
             self.aim.fault('invalid_manual_speed')
             self._stop_motion(now)
@@ -1202,8 +1263,9 @@ class VisionControl:
             return
         self.commands.update(applied)
         self._action_index += 1
+        settle = self.cfg.TASK_SETTLE_S if self.task else self.cfg.MANUAL_SETTLE_S
         self._action_ready_at = (now + estimate_move_seconds(pulses, rpm, acc,
-                                 self.cfg.MOTOR_PULSES_PER_REV) + self.cfg.MANUAL_SETTLE_S)
+                                 self.cfg.MOTOR_PULSES_PER_REV) + settle)
 
     def process(self, gray, captured_at):
         started = self._clock.perf_counter()
@@ -1232,7 +1294,8 @@ class VisionControl:
             self.last_capture = captured_at
         self._control(output, now, new_measurement=fresh)
         output.update(aim_state=self.aim.state if self.aim else None, cmds=dict(self.commands),
-                      control_source=self.control_source)
+                      control_source=self.control_source, task=self.task,
+                      found_s=self.task_found_s, task_end=self.task_end)
         return output
 
     def idle(self):
@@ -1243,6 +1306,15 @@ class VisionControl:
             return 'FAULT'
         if not self._calib_done:
             return 'CALIB'
+        if self.task:
+            if self.task_end:
+                return '%s %s' % (self.task, self.task_end)
+            if self.task_found_s is None:
+                left = max(0., self.cfg.TASK_SEARCH_S - (self._clock.perf_counter()-self.task_started))
+                return '%s SEARCH %.1fs' % (self.task, left)
+            return '%s FOUND %.2fs  %s' % (self.task, self.task_found_s, self.aim.state)
+        if self.task_menu and self._manual_hold:
+            return 'SELECT  Q2 - Q5' if self.aim else 'VISION ONLY'
         return self._action.upper() if self._action else (self.aim.state if self.aim else 'vision')
 
     def _stop_motion(self, now, axis=None):
@@ -1259,17 +1331,25 @@ class VisionControl:
         # FAULT before poll: even E2 re-enable is forbidden once motion is faulted.
         if aim.state == 'FAULT':
             return
+        requested, pressed_at = self._take_action()
+        if self.task_menu and requested == 'stop':
+            self._start_request('stop', pressed_at, now)
+            return
+        if self.task_menu and self._manual_hold and requested is None:
+            return  # 选题待机期间不发送使能心跳
         # 使能心跳：驱动器上电比应用慢时，开机那一帧 F3 会丢，之后永远不动。
         # 每 2s 补一次，代价可忽略；收不到回帧也不影响（开环发令）。
         if now - self._last_enable > 2.0:
             self._last_enable = now
-            link.enable(now=now)
+            if link.enable(now=now) is False:
+                self._stop_motion(now)
+                aim.fault('enable_failed')
+                return
         feedback = link.poll(now)
         if feedback and feedback.get('fault'):
             self._stop_motion(now)
             aim.fault('link:%s' % feedback.get('reason'))
             return
-        requested = self._take_action()
         if requested is None and self._boot_search and new_measurement:
             self._boot_search = False
             if not result.get('valid') or result.get('hold'):
@@ -1278,7 +1358,7 @@ class VisionControl:
             if not self._calib_done:
                 self._calib_abort('按键打断', now)
                 self._calib_done = True
-            self._start_action(requested, now)
+            self._start_request(requested, pressed_at, now)
             if aim.state == 'FAULT':
                 return
         if self._action is not None:
@@ -1365,7 +1445,7 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
         if buttons is not None:
             action = buttons.poll(started)
             if action is not None:
-                controller.request_action(action)
+                controller.request_action(action, started)
         gray, captured, read_ms = poller.poll()
         if worker.error is not None:
             raise RuntimeError('vision worker failed: ' + worker.error)
@@ -1462,20 +1542,20 @@ def run():
         if cfg.ENABLE_GIMBAL:
             link = state['link'] = StepperLink(cfg, clock=clock)
             aim = state['aim'] = GimbalAim(cfg)
-            if link.enable() is False:
+            if not cfg.TASK_MENU and link.enable() is False:
                 aim.fault('enable_failed')
-            print('[gimbal] enabled yaw=%s(ID%d) pitch=%s(ID%d) acc=%d' %
+            print('[gimbal] configured yaw=%s(ID%d) pitch=%s(ID%d) acc=%d' %
                   (cfg.YAW_DEV, cfg.ADDR_YAW, cfg.PITCH_DEV, cfg.ADDR_PITCH, cfg.ACC_TRACK))
         preview = state['preview'] = Preview(cfg, clock=clock)
         if getattr(cfg, 'ENABLE_TOUCH_BUTTONS', False) and preview.enabled:
             try:
-                state['buttons'] = TouchButtons(preview.width, preview.height)
+                state['buttons'] = TouchButtons(preview.width, preview.height, task_menu=cfg.TASK_MENU)
                 preview.buttons = state['buttons']
             except Exception as exc:
                 print('[touch] unavailable: %s' % exc)
         state['imu'] = CameraIMU.open(cfg, clock) if cfg.ENABLE_GIMBAL else None
         controller = state['controller'] = VisionControl(cfg, state['link'], state['aim'],
-                                                        clock=clock, imu=state['imu'])
+                                                        clock=clock, imu=state['imu'], task_menu=cfg.TASK_MENU)
         worker = state['worker'] = LatestFrameWorker(controller.process, controller.idle,
                                                     cfg.VISION_ASYNC, clock=clock)
         print('[rect-center] %s search_width=%d tape=%.0fmm edge=%d refine=%d track_radius=%d '

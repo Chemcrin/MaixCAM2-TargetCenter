@@ -170,6 +170,12 @@ class Config:
     AIM_RAMP_S = 0.12             # 起停斜坡时间（驱动器按此反解 acc 档位）
     AIM_WAIT_MOTION = True
     AIM_MOTION_MARGIN_S = 0.03
+    # 小偏差微调仍等待动作完成后的新图。大步、转弯和惯性盲跟沿用原节拍。
+    FINE_TRACK_ENABLED = True
+    FINE_INTERVAL_S = 0.035
+    FINE_RAMP_S = 0.025
+    FINE_MARGIN_S = 0.008
+    FINE_GAIN_FLOOR = 0.65       # 仅同向连续偏差，保留静止死区和反向制动
     AIM_HISTORY_MAX_GAP_S = 0.30
     DIVERGE_GUARD = True          # 发散兜底停机
     DIVERGE_CONFIRM_FRAMES = 6
@@ -206,7 +212,11 @@ class Config:
     MANUAL_ACC = 80               # 恢复 1.10 已知可用值
     MANUAL_SETTLE_S = 0.25
     ENABLE_TOUCH_BUTTONS = True
-    AUTO_TRACK_ON_BOOT = True     # 上电等目标即追；False = 只识别，按 SEARCH 才允许动
+    TASK_MENU = True             # 主应用上电只预览，Q2~Q5 从按下时刻开始计时
+    TASK_SEARCH_S = 3.0
+    TASK_SCAN_ACC = 135           # 直驱时按驱动器模型，90° 约 0.60s
+    TASK_SETTLE_S = 0.08         # 选题扫描换段等待，手动自检仍用 MANUAL_SETTLE_S
+    AUTO_TRACK_ON_BOOT = True     # TASK_MENU=False 时才允许上电直接搜索/追踪
 
 
 def apply_aim_profile(cfg):
