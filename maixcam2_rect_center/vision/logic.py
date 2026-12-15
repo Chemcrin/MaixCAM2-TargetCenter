@@ -39,7 +39,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.8.1-2026-12-15"
+BUILD_ID = "2.9.0-2026-12-15"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -112,10 +112,8 @@ class RectangleCenterDetector:
     - **验证**：把物理矩形（纸面 + 胶带）按真实带宽向内、向外各取两点，
       要求"两点都暗、纸面一点明显更亮"，且四条边里至少三条覆盖达标。
       带宽因此进入判据 —— 细边框、印刷细环、洞洞板、门框在结构上就过不来。
-    - **精修**：当前帧沿每条边取一排法线灰度，取梯度极值拟直线再求交，
-      把提案阶段的降采样误差压到亚像素；精修不通过就退回提案值，不拿单帧失败换掉锁。
-    - **中心取内框（纸边）对角线交点**：胶带上下不等宽时外框中心会偏出半个带宽，
-      纸边不会。透视下每条边仍是直线，四线交角是几何精确解，不需要逐帧 warp。
+    - **精修**：沿四边法线采样拟线。弱边候选必须精修复核通过，才可报告有效。
+    - **中心取内框对角线交点**：优先实测纸边。仅有外框时按等宽模型推算并标记。
 
     锁定后只在上帧框附近的 ROI 里重复同一套判据，失败才回全图重搜。
     """
@@ -228,16 +226,17 @@ class RectangleCenterDetector:
         contrast = bright - dark
         coverage = ((contrast >= self.min_edge_contrast) &
                     (dark <= bright * self.max_dark_ratio)).mean(axis=1)
-        if (np.count_nonzero(coverage >= self.min_edge_coverage) < 3 or
-                coverage.min() < self.weak_edge_coverage):
+        if np.count_nonzero(coverage >= self.min_edge_coverage) < 3:
             return None
         median = _median(contrast.ravel().tolist())
-        score = float(median + 60.0 * coverage.mean())
+        # 对比度足够后，优先保留四边均有支持的候选，避免高亮背景压过纸边。
+        score = float(coverage.mean() + coverage.min() +
+                      0.25 * min(1., median / max(1., self.min_edge_contrast * 3)))
         return dict(matrix=phys_to_img, coverage=coverage, score=score,
                     contrast=median,
                     min_contrast=float(contrast.min()))
 
-    def _verify(self, gray, q, kind, refined=False):
+    def _verify(self, gray, q, kind, refined=False, retry=None, layout=None):
         """把提案四边形当作物理解释一遍：带宽、亮度、覆盖率、内外框都自洽才算通过。
 
         纸面横放/竖放两种解释都要试——强透视会让图像边长次序反转。但**上帧胜出的那种
@@ -250,6 +249,8 @@ class RectangleCenterDetector:
             start = int((q[:, 0] + q[:, 1]).argmin())
             if start:
                 q = np.roll(q, -start, axis=0)
+                if layout and start % 2:
+                    layout = layout[::-1]
         else:
             q = order_quad(q)
             if not self._valid_quad(q, gray.shape):
@@ -264,11 +265,16 @@ class RectangleCenterDetector:
             if max(a/c, c/a, b/d, d/b) < self.perspective_ratio:
                 return None
         best = None
-        cached = self._layout
+        cached = layout
         layouts = (cached, cached[::-1]) if cached is not None else self._physical_layouts(q)
         for width, height in layouts:
             evidence = self._profile(gray, q, kind, width, height)
             if evidence is None:
+                continue
+            if evidence["coverage"].min() < self.weak_edge_coverage:
+                # 只记下可补拟的三边候选。第四边不过线时绝不产生有效结果。
+                if retry is not None:
+                    retry.append((evidence["score"], q, kind))
                 continue
             matrix = evidence["matrix"]
             outer = project_points(matrix, rect_quad(width, height)).astype(np.float32)
@@ -284,8 +290,6 @@ class RectangleCenterDetector:
             if (width, height) == cached:
                 self._layout_kept += 1
                 break                    # 与上帧同一解释且已通过 -> 另一种不必再试
-        if best is not None:
-            self._layout = (best["width_mm"], best["height_mm"])
         return best
 
     def _refine(self, gray, q, kind, radius):
@@ -341,7 +345,7 @@ class RectangleCenterDetector:
         refined = np.asarray(corners, np.float32)
         return refined if self._valid_quad(refined, gray.shape) else None
 
-    def _candidate_quads(self, mask):
+    def _candidate_quads(self, mask, paper=None):
         """暗块外轮廓（outer）+ 亮面补集轮廓（inner）都做提案，去重后按面积取前 N。
 
         ★ 这一层**不按时间截断**：`findContours` 的检索顺序是空间顺序，砍尾巴等于每帧
@@ -354,12 +358,16 @@ class RectangleCenterDetector:
                        (1 - 2*self.tape_mm/self.short_mm))
         max_area = mask.size * self.max_area_ratio
         candidates = []
-        for source, kind, limit in ((mask, "outer", None), (cv2.bitwise_not(mask), "inner", self.max_contours)):
+        if paper is None:
+            paper = cv2.bitwise_not(mask)
+        for source, kind, limit in ((mask, "outer", None), (paper, "inner", self.max_contours)):
             factor = inner_ratio if kind == 'inner' else 1.
             min_area = max(self.min_contour_area, mask.size * self.min_area_ratio * factor)
-            contours = cv2.findContours(source, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2]
-            if limit is not None:
-                contours = contours[:limit]
+            # 亮背景包围闭合黑框时，RETR_EXTERNAL 会把真实纸面当作嵌套区域漏掉。
+            mode = cv2.RETR_EXTERNAL if kind == "outer" else cv2.RETR_CCOMP
+            contours, hierarchy = cv2.findContours(source, mode, cv2.CHAIN_APPROX_SIMPLE)[-2:]
+            if limit is not None and hierarchy is not None:
+                contours = [contours[i] for i in np.flatnonzero(hierarchy[0, :, 3] < 0)[:limit]]
             eligible = []
             for contour in contours:
                 _x, _y, bw, bh = cv2.boundingRect(contour)
@@ -381,7 +389,7 @@ class RectangleCenterDetector:
                 if not self._valid_quad(q, mask.shape, allow_border=True):
                     continue
                 candidates.append((q, kind, area))
-        # 闭合洞与亮面补集常常描述同一条边，留一个表示即可，避免重复验证。
+        # 同类候选去重。内外轮廓是两次独立观测，保留到验证阶段再比较。
         unique = []
         for candidate in sorted(candidates, key=lambda item: item[2], reverse=True):
             q, kind, _area = candidate
@@ -389,7 +397,26 @@ class RectangleCenterDetector:
                             for old in unique)
             if not duplicate:
                 unique.append(candidate)
-        return sorted(unique, key=lambda item: item[2], reverse=True)[:self.max_candidates]
+        return self._filter_nested(unique, inner_ratio)[:self.max_candidates]
+
+    @staticmethod
+    def _filter_nested(candidates, inner_ratio):
+        """亮面嵌在完整暗框里时，排除明显过宽的同心暗带。背景融合时不猜外沿。"""
+        result, outers = [], []
+        for q, kind, area in candidates:
+            center = quad_diagonal_center(q)
+            if center is None:
+                continue
+            if kind == "outer":
+                outers.append((center, area, q))
+            elif any(area < outer_area * inner_ratio ** 2 and
+                     math.hypot(center[0]-p[0], center[1]-p[1]) < .05 * math.sqrt(area) and
+                     all(cv2.pointPolygonTest(outer, pt, False) >= 0 for pt in q.tolist())
+                     for p, outer_area, outer in outers):
+                # 两次等比例内缩后的面积比，给透视与低分辨率锯齿留余量。
+                continue
+            result.append((q, kind, area))
+        return result
 
     def _scan(self, gray, roi=None):
         """在 roi（或整幅）里做一次"降采样 → 阈值 → 提案 → 验证 → 精修"。
@@ -411,7 +438,8 @@ class RectangleCenterDetector:
         sw, sh = max(32, round(w * scale)), max(24, round(h * scale))
         small = cv2.resize(crop, (sw, sh), interpolation=cv2.INTER_AREA) if scale < 1 else crop
         xy_scale = np.array([w / float(sw), h / float(sh)], np.float32)
-        origin = np.array([x, y], np.float32)
+        # INTER_AREA 缩小后像素中心对应原图覆盖区域的中心。
+        origin = np.array([x, y], np.float32) + (xy_scale - 1.) * .5
         # 先全局 Otsu；本次扫描没有确认目标才退化到局部阈值。不做阈值扫描、不做全图 Hough。
         otsu, otsu_mask = cv2.threshold(small, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
         self._timing["prep"] += (time.perf_counter() - started) * 1000.0
@@ -442,30 +470,57 @@ class RectangleCenterDetector:
             self._search_count += 1
             if self.keep_stages:
                 self.last_stages = dict(binary=mask)
-            proposals = self._candidate_quads(mask)
+            paper = None
+            if mode == "otsu" and cv2.countNonZero(mask) > mask.size // 2:
+                # 大面积暗背景使 Otsu 阈值偏低，反光会把纸面与支架连成一块。
+                # 仅收紧亮面提案，暗带及原灰度图的验证标准保持不变。
+                light = cv2.bitwise_not(otsu_mask)
+                split = (otsu + cv2.mean(small, mask=light)[0]) * .5
+                paper = cv2.threshold(small, split, 255, cv2.THRESH_BINARY)[1]
+                paper = cv2.morphologyEx(paper, cv2.MORPH_OPEN, self._kernel)
+            proposals = self._candidate_quads(mask, paper)
             self._proposals += len(proposals)
             self._timing["prep"] += (time.perf_counter() - started) * 1000.0
+            best, retries = None, []
             for q, kind, _area in proposals:
                 if deadline is not None and time.perf_counter() > deadline:
                     self._truncated = True
                     self._adaptive_first = has_adaptive and not ran_adaptive
-                    return None
+                    break
                 q = q * xy_scale + origin
                 started = time.perf_counter()
-                verified = self._verify(gray, q, kind)
+                verified = self._verify(gray, q, kind, retry=retries)
                 self._timing["comp"] += (time.perf_counter() - started) * 1000.0
-                if verified is None:
-                    continue
+                if verified is not None and (best is None or self._rank(verified) > self._rank(best)):
+                    best = verified
+            if best is not None:
+                q, kind = best["quad"], best["kind"]
+            elif retries and not self._truncated:
+                _, q, kind = max(retries, key=lambda item: item[0])
+            else:
+                continue
+            if deadline is None or time.perf_counter() <= deadline:
                 started = time.perf_counter()
                 refined = self._refine(gray, q, kind, self.refine_radius)
                 if refined is not None:
-                    precise = self._verify(gray, refined, kind, refined=True)
+                    layout = (best["width_mm"], best["height_mm"]) if best else None
+                    precise = self._verify(gray, refined, kind, refined=True, layout=layout)
                     if precise is not None:
-                        verified = precise
+                        precise["refined"] = True
+                        best = precise
                 self._timing["quad"] += (time.perf_counter() - started) * 1000.0
-                verified["threshold"] = threshold
-                return verified
+            else:
+                self._truncated = True
+            if best is not None and (best.get("refined") or
+                                     best["coverage"].min() >= self.min_edge_coverage):
+                best["threshold"] = threshold
+                return best
         return None
+
+    @staticmethod
+    def _rank(item):
+        """在同一阈值档内比较证据，接近时优先直接观测的纸边。"""
+        return item["score"] + (0.1 if item["kind"] == "inner" else 0.)
 
     def _search_roi(self, gray):
         """上帧外框外扩一圈的搜索窗；窗太小说明框已贴边，直接回全图。"""
@@ -506,9 +561,10 @@ class RectangleCenterDetector:
             self._timing["quad"] += (time.perf_counter() - t_stage) * 1000.0
             if q is not None:
                 t_stage = time.perf_counter()
-                candidate = self._verify(g, q, kind, refined=True)
+                candidate = self._verify(g, q, kind, refined=True, layout=self._layout)
                 self._timing["comp"] += (time.perf_counter() - t_stage) * 1000.0
             if candidate is not None:
+                candidate["refined"] = True
                 search_mode = "track"
             else:
                 # 预测 ROI 内重搜一次；同一帧内完成，不拿上一帧的角点冒充本帧测量。
@@ -526,9 +582,11 @@ class RectangleCenterDetector:
                 search_mode = "full_search"
         if candidate is None:
             self._track = self._smooth = None
+            self._layout = None
             result = dict(valid=False, stage=STAGE_NONE, fail_stage="detect",
                           fail_reason=self._fail_reason(), center=None)
         else:
+            self._layout = (candidate["width_mm"], candidate["height_mm"])
             candidate["detected_quad"] = candidate["quad"]
             self._track = candidate
             raw = quad_diagonal_center(candidate["inner_quad"])
@@ -569,6 +627,7 @@ class RectangleCenterDetector:
                     raw_u=float(raw[0]), raw_v=float(raw[1]),
                     quad=outer, inner_quad=inner, detected_quad=cand["quad"],
                     outer_inferred=cand["kind"] == "inner", center_ref="inner",
+                    inner_inferred=cand["kind"] == "outer", refined=cand.get("refined", False),
                     bbox=(int(bx.min()), int(by.min()),
                           int(bx.max() - bx.min()), int(by.max() - by.min())),
                     area=_poly_area_py(outer), aspect=_aspect_py(inner),

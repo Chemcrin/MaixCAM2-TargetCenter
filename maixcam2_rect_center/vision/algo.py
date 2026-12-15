@@ -177,8 +177,12 @@ def refine_sample_points(quad, t, radius):
     """
     q = np.asarray(quad, np.float32).reshape(4, 2)
     nxt = np.roll(q, -1, axis=0)
-    center = q.mean(axis=0)
-    normals = center[None, :] - (q + nxt) * 0.5
+    # 旋转边向量得到真法线。透视下边中点到顶点均值的方向会偏离垂线。
+    edges = nxt - q
+    normals = np.empty_like(edges)
+    normals[:, 0], normals[:, 1] = -edges[:, 1], edges[:, 0]
+    if edges[0, 0]*edges[1, 1] < edges[0, 1]*edges[1, 0]:
+        normals *= -1
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
     base = q[:, None, :] * (1 - t[None, :, None]) + nxt[:, None, :] * t[None, :, None]
     offsets = np.arange(-radius, radius + 1, dtype=np.float32)

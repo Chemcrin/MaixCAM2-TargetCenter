@@ -3,7 +3,7 @@
 不依赖任何图片固件，全部用合成图，因此可以进无人值守的门禁。
 合成图的**黑带宽度按物理比例绘制**（`BLACK_FRAME_MM` / 纸面长边 × 框像素长边）——
 带宽是判据的一部分，随手画的细边框本来就应该被拒，不能拿来当正样本。
-真机场景（反光、贴边、遮挡）不在本用例覆盖范围，上板另行确认。
+另用仓库内的遮挡与显示器截图回归。实时帧率和运动场景上板另行确认。
 """
 import sys
 from pathlib import Path
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from target_api import CenterTracker, detect_black_frame, load_config   # noqa: E402
-from vision.algo import deviation, quad_diagonal_center, rect_quad        # noqa: E402
+from vision.algo import deviation, quad_diagonal_center, rect_quad, refine_sample_points  # noqa: E402
 
 FAILS = []
 TAPE_MM = 18.0
@@ -79,6 +79,45 @@ def corner_frame(degrees, focal):
     return cv2.resize(image, (640, 480), interpolation=cv2.INTER_AREA)
 
 
+def check_frame_evidence():
+    print("[smoke] 1d. 嵌套纸边、多目标排序、弱边复核")
+    for top in (14, 22):
+        frame = np.full((480, 640), 230, np.uint8)
+        frame[135:345, 172:469] = 15
+        frame[135+top:345-(36-top), 190:451] = 230
+        result = detect_black_frame(frame)
+        check("上下带不等宽时实测纸边 %d" % top, result.valid and result.refined and
+              not result.inner_inferred and _center_error(result, (320, 239.5+top-18)) < 1.)
+
+    pair = np.full((480, 640), 220, np.uint8)
+    pair[120:330, 20:317] = 15
+    pair[138:312, 38:299] = 220
+    pair[121:201, 21:37] = 160  # 大框一段反光，单独仍可检出
+    check("大框单独可检出", detect_black_frame(pair).valid)
+    pair[130:298, 370:608] = 40
+    pair[144:284, 384:594] = 220
+    result = detect_black_frame(pair)
+    check("小框四边证据更完整", result.valid and _center_error(result, (488.5, 213.5)) < 1.)
+    thick = draw_frame(320, 240, 240, 170, thickness=36, rings=0)
+    check("过宽同心黑带不能由嵌套亮面绕过", not detect_black_frame(thick).valid)
+
+    quad = np.float32([[30, 50], [210, 85], [240, 185], [10, 160]])
+    for q in (quad, quad[::-1]):
+        _, base, normals, _ = refine_sample_points(q, np.float32([.5]), 4)
+        dot = ((np.roll(q, -1, axis=0)-q) * normals).sum(axis=1)
+        inward = ((q.mean(axis=0)-base[:, 0]) * normals).sum(axis=1)
+        check("梯形法线垂直且指向内部", np.max(np.abs(dot)) < 1e-4 and inward.min() > 0)
+
+    for name in ("real_scene_corner_gap", "negative_e421", "negative_e880"):
+        data = np.fromfile(str(ROOT / "tools" / (name + ".png")), np.uint8)
+        result = detect_black_frame(cv2.imdecode(data, cv2.IMREAD_GRAYSCALE))
+        if name == "real_scene_corner_gap":
+            check("右上遮挡补拟后复核通过", result.valid and result.refined and
+                  _center_error(result, (245, 162)) < 4.)
+        else:
+            check("显示器拒检 " + name, not result.valid)
+
+
 def main():
     print("[smoke] 1. 正样本：240x170 黑框（带宽按物理比例），中心应落在 (320, 240) 附近")
     res = detect_black_frame(draw_frame(320, 240, 240, 170))
@@ -127,6 +166,7 @@ def main():
                   all(r.valid and abs(r.raw_u-320) < 3 and abs(r.raw_v-240) < 3
                       for r in frames))
 
+    check_frame_evidence()
     # 远处靶纸的黑带与背景相连，只有内轮廓，内框约占 2.3%。
     distant = np.full((480, 640), 20, np.uint8)
     cv2.rectangle(distant, (268, 206), (372, 274), 210, -1)
@@ -216,7 +256,7 @@ def main():
             continue
         det = tracker.detector
         quad, kind = res["detected_quad"], det._track["kind"]
-        warm = det._verify(frame, quad, kind)                          # 缓存命中：只试上帧解释
+        warm = det._verify(frame, quad, kind, refined=True, layout=det._layout)
         cold = RectangleCenterDetector(cfg)._verify(frame, quad, kind)  # 无缓存：两种都试
         if warm is None or cold is None:
             check("%g° 复核有效" % deg, False, "%s / %s" % (warm is not None, cold is not None))
