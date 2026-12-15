@@ -257,6 +257,64 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(self.link.calls[-1], ('stop', 'yaw'))
 
 
+class MotionFollowTest(unittest.TestCase):
+    def test_no_accumulation_until_motion_complete(self):
+        aim = GimbalAim(Config)
+        def step(t, dx, valid=True):
+            return aim.update(dict(valid=valid, aim_valid=valid, dx=dx, dy=0,
+                                   captured_at=t), t)['cmds']['yaw']
+        first = step(1., 31)
+        for t in (1.005, 1.010, 1.015):
+            self.assertIsNone(step(t, 34))
+            self.assertEqual(aim._follow['yaw'].extra, 0)
+        self.assertGreater(step(1.12, 33)[1], first[1])
+        self.assertLessEqual(aim._follow['yaw'].extra, Config.FOLLOW_EXTRA_LIMIT)
+        step(1.24, 6)
+        self.assertEqual(aim._follow['yaw'].extra, 0)
+        step(1.36, 6)
+        self.assertGreater(aim._follow['yaw'].extra, 0)
+        step(1.48, -6)
+        self.assertEqual(aim._follow['yaw'].extra, 0)
+        step(1.60, -6)
+        step(1.65, 0, False)
+        self.assertEqual(aim._follow['yaw'].pulses, 0)
+
+    def test_repeat_motion_and_stop(self):
+        # 不同传动下重放同一段横移、换向、静止。每段按估计耗时走完，图像晚 40ms。
+        def run(enabled, ppp):
+            cfg = type('FollowConfig', (Config,), dict(FOLLOW_ENABLED=enabled))
+            aim = GimbalAim(cfg)
+            start = end = origin = delta = 0.
+            def position(t):
+                if end <= start:
+                    return origin
+                return origin + delta*max(0., min(1., (t-start)/(end-start)))
+            errors = []
+            for i in range(225):
+                t = i*.04
+                x = 48 * (t if t <= 2. else max(0., 4.-t))
+                error = x - position(t)
+                errors.append(abs(error))
+                now = t+.04
+                out = aim.update(dict(valid=True, aim_valid=True, captured_at=t,
+                                      dx=error, dy=0), now)
+                if 'yaw' in out['stops']:
+                    origin, delta = position(now), 0.
+                cmd = out['cmds']['yaw']
+                if cmd:
+                    ccw, pulses, rpm, acc = cmd
+                    self.assertLessEqual(pulses, cfg.MAX_STEP_PULSES)
+                    self.assertGreater(acc, 0)
+                    origin = position(now)
+                    delta = pulses*(-1 if ccw else 1)/ppp
+                    start, end = now, now+estimate_move_seconds(pulses, rpm, acc)
+            self.assertEqual(aim.state, 'SETTLE')
+            self.assertLessEqual(max(errors[-20:]), cfg.DEADBAND_PX)
+            return sum(errors[:100])
+        for ppp in (.568, 1.5, 3.0, 3.67):
+            self.assertLess(run(True, ppp), run(False, ppp))
+
+
 class HeadingTest(unittest.TestCase):
     def setUp(self):
         self.clock, self.link = Clock(), Link()

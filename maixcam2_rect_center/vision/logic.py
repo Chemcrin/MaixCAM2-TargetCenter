@@ -39,7 +39,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.6.1-2026-12-15"
+BUILD_ID = "2.7.0-2026-12-15"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -719,6 +719,45 @@ HOLD = "HOLD"        # 视觉失效，保持不动
 FAULT = "FAULT"      # 链路/机械故障，停机不再发指令
 
 
+class MotionFollow:
+    """按实际下发节拍观察剩余偏差，避免在电机等待期间按视频帧数累加。"""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.reset()
+
+    def reset(self):
+        self.error = 0.
+        self.pulses = 0
+        self.extra = 0.
+
+    def observe(self, error, visible, age, turning):
+        cfg = self.cfg
+        enabled = (cfg.FOLLOW_ENABLED and visible and not turning
+                   and 0 <= age <= cfg.FOLLOW_MAX_AGE_S
+                   and cfg.DEADBAND_PX < abs(error) <= cfg.FOLLOW_MAX_ERROR_PX)
+        if not enabled or error*self.error <= 0:
+            self.reset()
+        return enabled
+
+    def correction(self, error, ppp, gain, limit):
+        cfg = self.cfg
+        size = abs(error)
+        base = size * ppp * min(1., max(gain, cfg.FOLLOW_GAIN))
+        extra = 0.
+        if self.pulses and size > cfg.DEADBAND_PX+1:
+            # 若上一步后偏差收小 40% 或更多，立刻退回比例修正；
+            # 否则按剩余比例连续衰减。偏差继续扩大时补偿本次增长的一部分。
+            previous = abs(self.error)
+            retain = min(1., max(0., (size/previous-.60)/.40))
+            growth = max(0., size-previous)
+            extra = retain * cfg.FOLLOW_CARRY * self.pulses + .5 * ppp * growth
+            extra = min(extra, cfg.FOLLOW_EXTRA_LIMIT, 2*ppp*(size-cfg.DEADBAND_PX))
+        self.error, self.extra = error, extra
+        self.pulses = min(limit, max(1, int(round(base+extra))))
+        return self.pulses
+
+
 class GimbalAim:
     """基于像素误差的两轴增量比例控制器 + 状态机。
 
@@ -748,6 +787,7 @@ class GimbalAim:
         self._direction = {"yaw": 0., "pitch": 0.}
         self._last_measurement_time = None
         self._previous_error = {'yaw': 0., 'pitch': 0.}
+        self._follow = {name: MotionFollow(cfg) for name in ('yaw', 'pitch')}
         self._stops = []
         self._guard_error = {"yaw": None, "pitch": None}
         self._diverge = {"yaw": 0, "pitch": 0}
@@ -800,6 +840,8 @@ class GimbalAim:
                 return self._emit(dx, dy, {"yaw": None, "pitch": None})
             if captured-self._last_measurement_time > getattr(self.cfg, "AIM_HISTORY_MAX_GAP_S", .30):
                 self._previous_error = {'yaw': 0., 'pitch': 0.}
+                for follow in self._follow.values():
+                    follow.reset()
                 self._jump = {"yaw": 0, "pitch": 0}
                 self._guard_error = {"yaw": None, "pitch": None}
                 self._diverge = {"yaw": 0, "pitch": 0}
@@ -813,6 +855,8 @@ class GimbalAim:
         deadband = self._deadband()
         if abs(dx) <= deadband and abs(dy) <= deadband:
             self._previous_error = {'yaw': 0., 'pitch': 0.}
+            for follow in self._follow.values():
+                follow.reset()
             self.state = SETTLE
             return self._emit(dx, dy, {"yaw": None, "pitch": None})
         coarse_px = float(getattr(self.cfg, "COARSE_PX", 0.0))
@@ -829,14 +873,15 @@ class GimbalAim:
                 return "-"
             return ("CCW" if cmd[0] else "CW") + "/%dp" % cmd[1]
         return ("[aim] state=%s dx=%s dy=%s yaw=%s pit=%s lost=%d tx=yaw:%d,pit:%d "
-                "gate=yaw:%s,pit:%s tune=yaw:%.3f/%+d,pit:%.3f/%+d") % (
+                "gate=yaw:%s,pit:%s tune=yaw:%.3f/%+d,pit:%.3f/%+d extra=%.1f/%.1f") % (
             self.last.get("state", self.state), self.last.get("dx"), self.last.get("dy"),
             fmt(self.last.get("cmds", {}).get("yaw")),
             fmt(self.last.get("cmds", {}).get("pitch")), self._lost,
             self._tx["yaw"], self._tx["pitch"],
             self._gate["yaw"], self._gate["pitch"],
             self.tuning["yaw"]["ppp"], self.tuning["yaw"]["sign"],
-            self.tuning["pitch"]["ppp"], self.tuning["pitch"]["sign"])
+            self.tuning["pitch"]["ppp"], self.tuning["pitch"]["sign"],
+            self._follow['yaw'].extra, self._follow['pitch'].extra)
 
     # ------------------------------------------------------------- 内部实现
     def _emit(self, dx, dy, cmds):
@@ -848,6 +893,8 @@ class GimbalAim:
         return float(getattr(self.cfg, "DEADBAND_PX", 2.0))
 
     def _on_lost(self, now):
+        for follow in self._follow.values():
+            follow.reset()
         self._previous_error = {'yaw': 0., 'pitch': 0.}
         self._guard_error = {"yaw": None, "pitch": None}
         self._diverge = {"yaw": 0, "pitch": 0}
@@ -881,12 +928,16 @@ class GimbalAim:
 
     def mark_stopped(self, now, axis=None):
         for name in ("yaw", "pitch") if axis is None else (axis,):
+            self._follow[name].reset()
             self._busy_until[name] = now
             self._capture_after[name] = now
             self._direction[name] = 0.
 
     def _axis_command(self, axis, error, now, turning=False, visible=True):
         cfg = self.cfg
+        follow = self._follow[axis]
+        tracking = follow.observe(error, visible and self.controller is None,
+                                  now-self._captured_at, turning)
         if self.state == FAULT:
             self._gate[axis] = "fault"
             return None
@@ -904,7 +955,7 @@ class GimbalAim:
             return None
         fine = (cfg.FINE_TRACK_ENABLED and visible and not turning
                 and abs(error) < cfg.COARSE_PX and self.controller is None)
-        interval = cfg.FINE_INTERVAL_S if fine else cfg.COMMAND_INTERVAL_S
+        interval = cfg.FINE_INTERVAL_S if fine or tracking else cfg.COMMAND_INTERVAL_S
         if now - self.last_command_time[axis] < interval:
             self._gate[axis] = "interval"
             return None
@@ -939,7 +990,10 @@ class GimbalAim:
             previous = self._previous_error[axis]
             if fine and previous*error > 0 and abs(previous) > self._deadband():
                 gain = max(gain, min(1., cfg.FINE_GAIN_FLOOR))
-            pulses = min(max_pulses, max(1, int(round(abs(error) * ppp * gain))))
+            if tracking:
+                pulses = follow.correction(error, ppp, gain, max_pulses)
+            else:
+                pulses = min(max_pulses, max(1, int(round(abs(error) * ppp * gain))))
             ccw = error * sign > 0
         if not math.isfinite(sign) or abs(sign) != 1:
             self._gate[axis] = "dir"
@@ -951,11 +1005,15 @@ class GimbalAim:
         # 速度按"误差大走得快、误差小走得慢"排，斜坡时间固定；驱动器自己完成
         # 加速—匀速—减速，一条指令就是一次完整动作，不会一顿一顿。
         ramp = cfg.TURN_RAMP_S if turning else float(getattr(cfg, "AIM_RAMP_S", 0.12))
-        if fine:
+        if tracking:
+            ramp = cfg.FOLLOW_RAMP_S
+        elif fine:
             ramp = cfg.FINE_RAMP_S
-        rpm, acc = speed_profile(cfg.AIM_MAX_DEG_S if turning else self._speed(error), ramp)
+        rpm, acc = speed_profile(cfg.AIM_MAX_DEG_S if turning or tracking else self._speed(error), ramp)
         self._direction[axis] = error
         margin = cfg.FINE_MARGIN_S if fine else cfg.AIM_MOTION_MARGIN_S
+        if tracking:
+            margin = cfg.FOLLOW_MARGIN_S
         self._busy_until[axis] = now + estimate_move_seconds(
             pulses, rpm, acc, cfg.MOTOR_PULSES_PER_REV) + margin
         return ccw, pulses, rpm, acc

@@ -145,7 +145,7 @@ class Config:
     #   ④ 同日上机复核：光斑比标记低 1px → v 180 → 179（u 保持 299）。
     # 连改三次说明"固连"在漂：再次偏移先查激光笔支架是否松动、镜头是否被碰，
     # 不要只靠改常量把当前机械状态追着记。
-    LASER_U_NOMINAL = 299
+    LASER_U_NOMINAL = 307
     LASER_V_NOMINAL = 180
 
     LASER_ROI_RADIUS = 64
@@ -176,6 +176,15 @@ class Config:
     FINE_RAMP_S = 0.025
     FINE_MARGIN_S = 0.008
     FINE_GAIN_FLOOR = 0.65       # 仅同向连续偏差，保留静止死区和反向制动
+    # 运动跟随只对新鲜黑框生效。沿用电机方向、实测参考点与总脉冲上限。
+    FOLLOW_ENABLED = True
+    FOLLOW_MAX_AGE_S = 0.12
+    FOLLOW_MAX_ERROR_PX = 100.0
+    FOLLOW_RAMP_S = 0.016
+    FOLLOW_MARGIN_S = 0.006
+    FOLLOW_GAIN = 0.80
+    FOLLOW_CARRY = 0.84          # 动作后同向仍落后时，保留上次修正的一部分
+    FOLLOW_EXTRA_LIMIT = 22      # 额外脉冲数上限，同时受当前剩余误差限制
     AIM_HISTORY_MAX_GAP_S = 0.30
     DIVERGE_GUARD = True          # 发散兜底停机
     DIVERGE_CONFIRM_FRAMES = 6
