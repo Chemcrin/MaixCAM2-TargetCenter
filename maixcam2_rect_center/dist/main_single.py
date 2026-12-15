@@ -10,14 +10,14 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-15 16:17:40
+生成时间：2026-12-15 16:22:20
     config.py                    sha1=a5a32365938e
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=ad5330a26c92
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=715f84982115
     vision/heading.py            sha1=87890bd9a624
-    vision/logic.py              sha1=cf7ee643a558
+    vision/logic.py              sha1=de96efd26770
     vision/maixvision_stream.py  sha1=c30d784f26a0
     vision/output.py             sha1=a935e6253f1f
     vision/poll.py               sha1=992056fd530e
@@ -27,7 +27,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': 'a5a32365938e95d7366bba7098dabfde426a5d29', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': '715f84982115e6ccd70b1ecfb511d4472b9df2c9', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': 'a935e6253f1f3cd467926d49a69ff319f0b84d03', 'vision/logic.py': 'cf7ee643a558712a159729a79696c3216b212b4b', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': 'a5a32365938e95d7366bba7098dabfde426a5d29', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': '715f84982115e6ccd70b1ecfb511d4472b9df2c9', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': 'a935e6253f1f3cd467926d49a69ff319f0b84d03', 'vision/logic.py': 'de96efd26770c547f52409946b80ec40b1231c1f', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -2688,7 +2688,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.9.0-2026-12-15"
+BUILD_ID = "2.9.1-2026-12-15"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -3150,7 +3150,12 @@ class RectangleCenterDetector:
                 continue
             if deadline is None or time.perf_counter() <= deadline:
                 started = time.perf_counter()
-                refined = self._refine(gray, q, kind, self.refine_radius)
+                # 斜视时纸面角点可能沿长边偏移，窄窗口只看见局部梯度。
+                # 仅弱内边借用跟踪半径。外框周围的背景干扰仍用窄窗口隔离。
+                radius = self.refine_radius
+                if kind == "inner" and (best is None or best["coverage"].min() < self.min_edge_coverage):
+                    radius = max(radius, self.track_radius)
+                refined = self._refine(gray, q, kind, radius)
                 if refined is not None:
                     layout = (best["width_mm"], best["height_mm"]) if best else None
                     precise = self._verify(gray, refined, kind, refined=True, layout=layout)

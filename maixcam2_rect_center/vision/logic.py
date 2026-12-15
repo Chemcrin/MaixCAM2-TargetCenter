@@ -39,7 +39,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.9.0-2026-12-15"
+BUILD_ID = "2.9.1-2026-12-15"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -501,7 +501,12 @@ class RectangleCenterDetector:
                 continue
             if deadline is None or time.perf_counter() <= deadline:
                 started = time.perf_counter()
-                refined = self._refine(gray, q, kind, self.refine_radius)
+                # 斜视时纸面角点可能沿长边偏移，窄窗口只看见局部梯度。
+                # 仅弱内边借用跟踪半径。外框周围的背景干扰仍用窄窗口隔离。
+                radius = self.refine_radius
+                if kind == "inner" and (best is None or best["coverage"].min() < self.min_edge_coverage):
+                    radius = max(radius, self.track_radius)
+                refined = self._refine(gray, q, kind, radius)
                 if refined is not None:
                     layout = (best["width_mm"], best["height_mm"]) if best else None
                     precise = self._verify(gray, refined, kind, refined=True, layout=layout)
