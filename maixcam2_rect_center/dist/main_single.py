@@ -10,14 +10,14 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-15 15:23:38
+生成时间：2026-12-15 15:29:14
     config.py                    sha1=053eb9c5b3cd
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=ad5330a26c92
     vision/__init__.py           sha1=01904dd699d3
-    vision/algo.py               sha1=a4578a955777
+    vision/algo.py               sha1=b5e8db199b61
     vision/heading.py            sha1=87890bd9a624
-    vision/logic.py              sha1=3c093633888b
+    vision/logic.py              sha1=851fcc2993ff
     vision/maixvision_stream.py  sha1=c30d784f26a0
     vision/output.py             sha1=f0fcaa09dfc8
     vision/poll.py               sha1=992056fd530e
@@ -27,7 +27,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': '053eb9c5b3cdc5eba1795251db3425699afb6a66', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': 'f0fcaa09dfc81b832755e7588d9b1f705140da60', 'vision/logic.py': '3c093633888b84bd2cac084021b7fbbb605f1713', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': '053eb9c5b3cdc5eba1795251db3425699afb6a66', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': 'b5e8db199b61ffb95efbbca9862e618147cc49ba', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': 'f0fcaa09dfc81b832755e7588d9b1f705140da60', 'vision/logic.py': '851fcc2993ff23a18d62e456e564f28f54a4cc28', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -807,18 +807,23 @@ def valid_quad(quad, shape, min_side, min_area, allow_border=False, min_sine=0.1
     q = np.asarray(quad, np.float32).reshape(4, 2)
     h, w = shape[0], shape[1]
     margin = 1 if allow_border else 2
-    if (q[:, 0].min() < margin or q[:, 1].min() < margin or
-            q[:, 0].max() >= w - margin or q[:, 1].max() >= h - margin):
-        return False
+    # 只有四个顶点，避免每次验证做多次小数组 roll / norm / min。
+    points = q.tolist()
+    edges = []
+    for i, (x, y) in enumerate(points):
+        if not (margin <= x < w-margin and margin <= y < h-margin):
+            return False
+        dx, dy = x-points[i-1][0], y-points[i-1][1]
+        length = math.hypot(dx, dy)
+        if length < min_side:
+            return False
+        edges.append((dx, dy, length))
     if not cv2.isContourConvex(q.reshape(-1, 1, 2)):
         return False
-    e = np.roll(q, -1, axis=0) - q
-    lengths = np.linalg.norm(e, axis=1)
-    if lengths.min() < float(min_side):
-        return False
-    cross = np.abs(e[:, 0] * np.roll(e[:, 1], -1) - e[:, 1] * np.roll(e[:, 0], -1))
-    if np.min(cross / (lengths * np.roll(lengths, -1) + 1e-6)) < float(min_sine):
-        return False
+    for i, (x, y, length) in enumerate(edges):
+        u, v, other = edges[i-1]
+        if abs(x*v-y*u) < min_sine*(length*other+1e-6):
+            return False
     return abs(poly_area(q)) >= float(min_area)
 
 
@@ -2662,7 +2667,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.6.0-2026-12-15"
+BUILD_ID = "2.6.1-2026-12-15"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -2703,6 +2708,13 @@ def _poly_area_py(quad):
         x2, y2 = float(quad[(i + 1) % n][0]), float(quad[(i + 1) % n][1])
         total += x1 * y2 - x2 * y1
     return abs(total) * 0.5
+
+
+def _median(values):
+    """用于每边约 24 个元素的非空样本，避开板上小数组的通用归约开销。"""
+    ordered = sorted(values)
+    n = len(ordered)
+    return (ordered[n//2] + ordered[(n-1)//2]) * .5
 
 
 def _aspect_py(quad):
@@ -2847,12 +2859,13 @@ class RectangleCenterDetector:
         if (np.count_nonzero(coverage >= self.min_edge_coverage) < 3 or
                 coverage.min() < self.weak_edge_coverage):
             return None
-        score = float(np.median(contrast) + 60.0 * coverage.mean())
+        median = _median(contrast.ravel().tolist())
+        score = float(median + 60.0 * coverage.mean())
         return dict(matrix=phys_to_img, coverage=coverage, score=score,
-                    contrast=float(np.median(contrast)),
+                    contrast=median,
                     min_contrast=float(contrast.min()))
 
-    def _verify(self, gray, q, kind):
+    def _verify(self, gray, q, kind, refined=False):
         """把提案四边形当作物理解释一遍：带宽、亮度、覆盖率、内外框都自洽才算通过。
 
         纸面横放/竖放两种解释都要试——强透视会让图像边长次序反转。但**上帧胜出的那种
@@ -2860,9 +2873,15 @@ class RectangleCenterDetector:
         带宽采样（板上约 9ms，占跟踪帧成本的 1/4）。判据本体一个都没动：仍是同一套
         带宽/亮度/覆盖率门，只是不再对同一条边做第二遍体检。
         """
-        q = order_quad(q)
-        if not self._valid_quad(q, gray.shape):
-            return None
+        if refined:
+            # 精修已验证凸性与边界，交点按上帧边序排列。保留最小 x+y 起点约定。
+            start = int((q[:, 0] + q[:, 1]).argmin())
+            if start:
+                q = np.roll(q, -start, axis=0)
+        else:
+            q = order_quad(q)
+            if not self._valid_quad(q, gray.shape):
+                return None
         aspect = _aspect_py(q)
         if aspect > self.aspect_max:
             return None
@@ -2873,10 +2892,8 @@ class RectangleCenterDetector:
             if max(a/c, c/a, b/d, d/b) < self.perspective_ratio:
                 return None
         best = None
-        layouts = self._physical_layouts(q)
         cached = self._layout
-        if cached is not None and cached in layouts:
-            layouts = (cached,) + tuple(item for item in layouts if item != cached)
+        layouts = (cached, cached[::-1]) if cached is not None else self._physical_layouts(q)
         for width, height in layouts:
             evidence = self._profile(gray, q, kind, width, height)
             if evidence is None:
@@ -2913,34 +2930,43 @@ class RectangleCenterDetector:
         # 内框：向内是亮纸面（梯度为正）；外框：向内先跨过暗带（梯度为负）。
         if kind == "outer":
             gradient *= -1
-        penalty = np.abs(offsets[1:-1])[None, None, :] * 0.35
+        penalty = self._offset_cache.get(radius)
+        if penalty is None:
+            penalty = np.abs(offsets[1:-1])[None, None, :] * 0.35
+            self._offset_cache[radius] = penalty
         idx = np.argmax(gradient - penalty, axis=2)
         strength = np.take_along_axis(gradient, idx[..., None], axis=2)[..., 0]
         shift = offsets[idx + 1]
         min_points = max(5, int(len(self._sample_t) * self.weak_edge_coverage))
         lines = []
+        good = valid & (strength >= self.min_edge_contrast * 0.65)
         for i in range(4):
-            good = valid[i] & (strength[i] >= self.min_edge_contrast * 0.65)
-            if good.sum() < min_points:
+            values = shift[i, good[i]].tolist()
+            if len(values) < min_points:
                 return None
-            median = float(np.median(shift[i, good]))
-            spread = float(np.median(np.abs(shift[i, good] - median)))
-            good &= np.abs(shift[i] - median) <= max(2.5, spread * 3.0)
-            if good.sum() < 5:
+            median = _median(values)
+            spread = _median(abs(x-median) for x in values)
+            keep = good[i] & (np.abs(shift[i] - median) <= max(2.5, spread * 3.0))
+            pts = base[i, keep] + shift[i, keep, None] * normals[i]
+            if len(pts) < 5:
                 return None
-            pts = base[i, good] + shift[i, good, None] * normals[i]
             vx, vy, x, y = cv2.fitLine(pts, cv2.DIST_HUBER, 0, 0.01, 0.01).reshape(4)
             residual = np.abs((pts[:, 0] - x) * vy - (pts[:, 1] - y) * vx)
-            if np.median(residual) > self.max_line_residual:
+            if _median(residual.tolist()) > self.max_line_residual:
                 return None
-            lines.append([-vy, vx, vy * x - vx * y])
-        lines = np.asarray(lines, np.float64)
-        crossings = np.cross(np.roll(lines, 1, axis=0), lines)
-        if np.any(np.abs(crossings[:, 2]) < 1e-8):
-            return None
-        refined = (crossings[:, :2] / crossings[:, 2:]).astype(np.float32)
-        if np.linalg.norm(refined - q, axis=1).max() > radius * 2.8:
-            return None
+            # 与原实现保持相同精度，直线系数用 float32，随后以双精度求交。
+            lines.append((float(-vy), float(vx), float(vy*x-vx*y)))
+        corners = []
+        for i, (a, b, c) in enumerate(lines):
+            u, v, w = lines[i-1]
+            den = u*b-v*a
+            if abs(den) < 1e-8:
+                return None
+            x, y = (v*c-w*b)/den, (w*a-u*c)/den
+            if math.hypot(x-float(q[i, 0]), y-float(q[i, 1])) > radius * 2.8:
+                return None
+            corners.append((x, y))
+        refined = np.asarray(corners, np.float32)
         return refined if self._valid_quad(refined, gray.shape) else None
 
     def _candidate_quads(self, mask):
@@ -3061,7 +3087,7 @@ class RectangleCenterDetector:
                 started = time.perf_counter()
                 refined = self._refine(gray, q, kind, self.refine_radius)
                 if refined is not None:
-                    precise = self._verify(gray, refined, kind)
+                    precise = self._verify(gray, refined, kind, refined=True)
                     if precise is not None:
                         verified = precise
                 self._timing["quad"] += (time.perf_counter() - started) * 1000.0
@@ -3108,7 +3134,7 @@ class RectangleCenterDetector:
             self._timing["quad"] += (time.perf_counter() - t_stage) * 1000.0
             if q is not None:
                 t_stage = time.perf_counter()
-                candidate = self._verify(g, q, kind)
+                candidate = self._verify(g, q, kind, refined=True)
                 self._timing["comp"] += (time.perf_counter() - t_stage) * 1000.0
             if candidate is not None:
                 search_mode = "track"

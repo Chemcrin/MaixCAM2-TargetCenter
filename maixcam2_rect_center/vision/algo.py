@@ -109,18 +109,23 @@ def valid_quad(quad, shape, min_side, min_area, allow_border=False, min_sine=0.1
     q = np.asarray(quad, np.float32).reshape(4, 2)
     h, w = shape[0], shape[1]
     margin = 1 if allow_border else 2
-    if (q[:, 0].min() < margin or q[:, 1].min() < margin or
-            q[:, 0].max() >= w - margin or q[:, 1].max() >= h - margin):
-        return False
+    # 只有四个顶点，避免每次验证做多次小数组 roll / norm / min。
+    points = q.tolist()
+    edges = []
+    for i, (x, y) in enumerate(points):
+        if not (margin <= x < w-margin and margin <= y < h-margin):
+            return False
+        dx, dy = x-points[i-1][0], y-points[i-1][1]
+        length = math.hypot(dx, dy)
+        if length < min_side:
+            return False
+        edges.append((dx, dy, length))
     if not cv2.isContourConvex(q.reshape(-1, 1, 2)):
         return False
-    e = np.roll(q, -1, axis=0) - q
-    lengths = np.linalg.norm(e, axis=1)
-    if lengths.min() < float(min_side):
-        return False
-    cross = np.abs(e[:, 0] * np.roll(e[:, 1], -1) - e[:, 1] * np.roll(e[:, 0], -1))
-    if np.min(cross / (lengths * np.roll(lengths, -1) + 1e-6)) < float(min_sine):
-        return False
+    for i, (x, y, length) in enumerate(edges):
+        u, v, other = edges[i-1]
+        if abs(x*v-y*u) < min_sine*(length*other+1e-6):
+            return False
     return abs(poly_area(q)) >= float(min_area)
 
 
