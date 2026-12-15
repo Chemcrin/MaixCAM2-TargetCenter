@@ -51,6 +51,7 @@ OUT_PY = os.path.join(OUT_DIR, "main_single.py")
 MODULES = (
     ('config', 'config.py'),
     ('vision.poll', 'vision/poll.py'),
+    ('vision.heading', 'vision/heading.py'),
     ('vision.algo', 'vision/algo.py'),
     ('vision.maixvision_stream', 'vision/maixvision_stream.py'),
     ('vision.zdt', 'vision/zdt.py'),

@@ -64,8 +64,9 @@ class Config:
     # ⚠ 未经标定：上电若"越追越偏"，把对应项翻成 +1。
     DIR_SIGN_YAW = -1
     DIR_SIGN_PITCH = -1
-    PULSE_PER_PX_YAW = 3.67       # ★ 主参数，必须用实机开环标定替换
-    PULSE_PER_PX_PITCH = 3.67
+    # 11-13 的 80 脉冲约 141px，先按同焦距、两轴同传动估算。上板分轴复测。
+    PULSE_PER_PX_YAW = 0.568
+    PULSE_PER_PX_PITCH = 0.568
     GAIN_YAW = 0.5                # 被 AIM_PROFILE 覆盖，实际值见文件末尾 profiles
     GAIN_PITCH = 0.5              # 同上
     DEADBAND_PX = 2.0             # 每轴死区；1 脉冲约 1.8px，死区小于它会在两点间来回跳
@@ -145,7 +146,8 @@ class Config:
     # 连改三次说明"固连"在漂：再次偏移先查激光笔支架是否松动、镜头是否被碰，
     # 不要只靠改常量把当前机械状态追着记。
     LASER_U_NOMINAL = 299
-    LASER_V_NOMINAL = 179
+    LASER_V_NOMINAL = 180
+
     LASER_ROI_RADIUS = 64
     LASER_MODE = "fixed"
     LASER_MIN_PEAK = 140.0
@@ -176,7 +178,7 @@ class Config:
     GIMBAL_CALIBRATED = True      # 改过脉冲/像素后若闭环发散，先置 False 只跑识别
     # ---- 开机自标定：第一段稳定目标上自己走四步探针，测换算系数与方向 ----
     #   测完直接写进运行期 tuning，不改磁盘配置；日志会打印可粘贴的 config 行。
-    AUTO_CALIBRATE = True
+    AUTO_CALIBRATE = False        # 调试标定和上电搜索互斥，手动开启时标定优先
     CAL_PROBE_PULSES = 60         # 探针脉冲数（3200 细分下约 6.8°）
     CAL_PROBE_DEG_S = 120.0        # 探针速度：慢，能看清
     CAL_RAMP_S = 0.15             # 起停斜坡
@@ -185,7 +187,20 @@ class Config:
     CAL_START_TIMEOUT_S = 10.0    # 开机等目标超时：超了就保留配置值直接追踪
     CAL_VALID_FRAMES = 4          # 起始锁定需要连续几帧
     CAL_STABLE_PX = 3.0           # 这几帧中心的最大离散度
-    SEARCH_ANGLE_DEG = 60.0       # 从启动位置向左右各扫 60 度；确认机械行程后启用
+    AUTO_SEARCH_ON_BOOT = True    # 首张新鲜帧无目标才动，STOP 不会被自动搜索覆盖
+    SEARCH_ANGLE_DEG = 90.0       # 上电点→左→原点→右→原点，先核对行程和线缆
+    YAW_GEAR_RATIO = 1.0          # 云台 yaw 转一圈对应电机转数，暂按直驱
+    IMU_ENABLED = True            # 主板必须随镜头转动
+    IMU_YAW_SIGN = 1              # 沿静止加速度方向投影，左转应为正
+    IMU_SAMPLE_HZ = 100
+    IMU_MAX_GAP_S = 0.06         # 采样中断后丢弃旧航向
+    IMU_HOLD_S = 0.25            # 从最后一次看到黑框的采图时刻起计
+    IMU_MAX_CORRECTION_DEG = 12.0
+    TURN_MIN_DPS = 10.0          # 仅在上次运动已结束、相机仍明显转动时启用
+    TURN_LEAD_S = 0.08           # 用最近的剩余转速预估下一段运动期间的偏移
+    TURN_MAX_LEAD_DEG = 6.0
+    TURN_RAMP_S = 0.025          # 转弯期间沿用现有速度和脉冲上限，缩短启停时间
+    RECT_PERSPECTIVE_RATIO = 1.20  # 近正方形时要求对边明显近大远小
     SELF_TEST_ANGLE_DEG = 5.0     # 自检按左、右、上、下往返，结束回到起点
     MANUAL_RPM = 120              # 恢复 1.10 已知可用值（15rpm 实测不动）
     MANUAL_ACC = 80               # 恢复 1.10 已知可用值

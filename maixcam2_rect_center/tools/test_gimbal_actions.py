@@ -6,6 +6,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from config import Config
+from vision.heading import YawHistory
+from vision.zdt import estimate_move_seconds
 from vision.logic import GimbalAim, VisionControl
 from vision.output import TouchButtons
 
@@ -67,20 +69,61 @@ class ActionsTest(unittest.TestCase):
     def tick(self, result=None):
         self.control._control(result, self.clock.now, result is not None)
 
-    def test_search_sweep_and_hold(self):
-        self.control.request_action('search')
-        self.tick()
-        for _ in range(3):
+    def frame(self, visible=False, dx=0, dy=0):
+        return self.control.accept_result(dict(valid=visible, aim_valid=visible,
+                                               dx=dx, dy=dy), self.clock.now)
+
+    def test_boot_sweep_then_observe(self):
+        self.control.idle()
+        self.assertFalse(self.link.calls)
+        for _ in range(4):
+            self.frame()
             self.clock.now = self.control._action_ready_at + .01
-            self.tick()
+        self.frame()
         moves = [c for c in self.link.calls if c[0] == 'move']
-        p = round(Config.MOTOR_PULSES_PER_REV * Config.SEARCH_ANGLE_DEG / 360)
+        p = Config.MOTOR_PULSES_PER_REV // 4
         self.assertEqual(moves, [('move', 'yaw', True, p),
-                                 ('move', 'yaw', False, 2*p),
+                                 ('move', 'yaw', False, p),
+                                 ('move', 'yaw', False, p),
                                  ('move', 'yaw', True, p)])
-        self.clock.now = self.control._action_ready_at + .01
-        self.tick()
+        self.assertIsNone(self.control._action)
+        self.clock.now += .1
+        self.assertIsNotNone(self.frame(True, dx=30)['cmds']['yaw'])
+
+    def test_boot_visible_never_sweeps(self):
+        self.assertEqual(self.frame(True)['aim_state'], 'SETTLE')
+        self.clock.now += .1
+        self.frame()
+        self.assertFalse(any(c[0] == 'move' for c in self.link.calls))
+
+    def test_search_stale_and_stop(self):
+        self.frame()
+        self.clock.now += .5
+        self.control.idle()
+        self.assertEqual(self.link.calls[-1], ('stop', None))
         self.assertTrue(self.control._manual_hold)
+        self.control.request_action('search')
+        self.frame()
+        self.control.request_action('stop')
+        self.control.idle()
+        before = len(self.link.calls)
+        self.clock.now += 1
+        self.frame(True, dx=50)
+        self.assertEqual(len(self.link.calls), before)
+
+    def test_acquire_during_each_leg(self):
+        for legs in range(1, 5):
+            self.setUp()
+            for n in range(legs):
+                self.frame()
+                if n+1 < legs:
+                    self.clock.now = self.control._action_ready_at + .01
+            self.clock.now += .1
+            self.frame(True, dx=40)
+            self.assertIsNone(self.control._action)
+            self.assertEqual(self.link.calls[-1], ('stop', None))
+            self.clock.now += .05
+            self.assertIsNotNone(self.frame(True, dx=20)['cmds']['yaw'])
 
     def test_acquisition_interrupts_scan(self):
         self.control.request_action('search')
@@ -128,10 +171,94 @@ class ActionsTest(unittest.TestCase):
     def test_move_failure_faults_and_stops(self):
         self.link.move = lambda *args, **kwargs: False
         self.control.request_action('search')
-        self.tick()
+        self.frame()
         self.assertEqual(self.aim.state, 'FAULT')
         self.assertIsNone(self.control._action)
         self.assertIn(('stop', None), self.link.calls)
+
+
+class HeadingTest(unittest.TestCase):
+    def setUp(self):
+        self.clock, self.link = Clock(), Link()
+        self.imu = YawHistory(Config)
+        self.control = VisionControl(Config, self.link, GimbalAim(Config), self.clock,
+                                     imu=self.imu)
+
+    def sample(self, t, rate):
+        self.imu.push(t, (0, -1, 0), (0, -rate, 0))  # 竖装，左转为正
+
+    def frame(self, stamp, visible=True, dx=0, delay=0):
+        self.clock.now = stamp + delay
+        return self.control.accept_result(dict(valid=visible, aim_valid=visible,
+                                               dx=dx, dy=0), stamp)
+
+    def test_camera_rotation_and_visual_refresh(self):
+        for i in range(6):
+            self.sample(1+i*.01, 40)
+        r = self.frame(1.005, delay=.045)
+        self.assertEqual(r['control_source'], 'turn')
+        self.assertAlmostEqual(self.imu.delta(1.005, 1.05), 1.8)
+        self.assertFalse(r['cmds']['yaw'][0])  # 镜头左转，控制向右
+        self.assertEqual(r['dx'], 0)           # 不篡改图像测量值
+        for i in range(6, 31):
+            self.sample(1+i*.01, 40)
+        self.assertEqual(self.frame(1.30)['aim_state'], 'SETTLE')
+
+    def test_quarter_turn(self):
+        """理想模型，25fps、20ms 延迟，按估计的运动时间匀速走完每段。"""
+        for speed in (-45, 45):
+            self.setUp()
+            yaw = start = end = amount = 0.
+            positions = []
+            for i in range(301):
+                now = 1 + i*.01
+                body = speed if i < 200 else 0
+                elapsed = max(0., min(end, now) - max(start, now-.01))
+                step = amount*elapsed/(end-start) if elapsed else 0.
+                yaw += body*.01 + step
+                positions.append(yaw)
+                self.sample(now, body + step*100)
+                if i < 2 or i%4:
+                    continue
+                error = positions[i-2]*Config.MOTOR_PULSES_PER_REV/(360*Config.PULSE_PER_PX_YAW)
+                r = self.frame(now-.02, abs(positions[i-2]) < 15, error, .02)
+                if r['cmds']['yaw']:
+                    left, pulses, rpm, acc = r['cmds']['yaw']
+                    amount = pulses*360/Config.MOTOR_PULSES_PER_REV*(1 if left else -1)
+                    start = now
+                    end = now + estimate_move_seconds(pulses, rpm, acc, Config.MOTOR_PULSES_PER_REV)
+            self.assertLess(max(map(abs, positions)), 15)
+            self.assertEqual(r['aim_state'], 'SETTLE')
+
+    def test_gap_and_relock(self):
+        self.sample(.99, -30)
+        self.sample(1., -30)
+        self.frame(1.)
+        for i in range(1, 11):
+            self.sample(1+i*.01, -30)
+        r = self.frame(1.10, False)
+        self.assertEqual(r['control_source'], 'imu_hold')
+        self.assertTrue(r['cmds']['yaw'][0])
+        self.assertIsNone(r['cmds']['pitch'])
+        self.assertFalse(r['valid'])
+        for i in range(11, 27):
+            self.sample(1+i*.01, -30)
+        self.assertEqual(self.frame(1.26, False)['aim_state'], 'HOLD')
+        self.assertEqual(self.link.calls[-1], ('stop', None))
+        for i in range(27, 36):
+            self.sample(1+i*.01, -30)
+        self.assertEqual(self.frame(1.35)['aim_state'], 'SETTLE')
+
+    def test_sensor_dropout_invalidates_anchor(self):
+        self.sample(.99, 30)
+        self.sample(1., 30)
+        self.frame(1.)
+        self.sample(1.12, 30)
+        self.sample(1.13, 30)
+        self.assertEqual(self.frame(1.13, False)['aim_state'], 'HOLD')
+        self.assertIsNone(self.imu.delta(1., 1.13))
+        self.sample(1.14, float('nan'))
+        self.assertEqual(self.frame(1.14, dx=30)['control_source'], 'vision')
 
 
 class AutoCalibrationTest(unittest.TestCase):

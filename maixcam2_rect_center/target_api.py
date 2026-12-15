@@ -309,8 +309,10 @@ class AimLoop:
             if self.link.enable() is False:
                 self.aim.fault("enable_failed")
         from vision.logic import VisionControl
+        from vision.heading import CameraIMU
+        self.imu = CameraIMU.open(self.cfg, self.clock) if enable_motors else None
         self.control = VisionControl(self.cfg, self.link, self.aim,
-                                     clock=self.clock, calibrate=False)
+                                     clock=self.clock, calibrate=False, imu=self.imu)
 
     def step(self, frame, now=None):
         if self.closed:
@@ -326,7 +328,7 @@ class AimLoop:
             self.control.idle()
 
     def request_search(self):
-        """请求左右各 60 度搜索；识别到黑框后自动切回闭环。"""
+        """以当前位置为本轮原点分段搜索，识别到黑框后切回闭环。"""
         if not self.closed:
             self.control.request_action('search')
 
@@ -347,5 +349,7 @@ class AimLoop:
         try:
             self.stop()
         finally:
+            if self.imu is not None:
+                self.imu.close()
             if self.link is not None:
                 self.link.close()

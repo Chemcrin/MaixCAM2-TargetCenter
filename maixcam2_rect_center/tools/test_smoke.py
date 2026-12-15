@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from target_api import CenterTracker, detect_black_frame, load_config   # noqa: E402
-from vision.algo import deviation, quad_diagonal_center        # noqa: E402
+from vision.algo import deviation, quad_diagonal_center, rect_quad        # noqa: E402
 
 FAILS = []
 TAPE_MM = 18.0
@@ -66,6 +66,19 @@ def _center_error(res, truth):
     return max(abs(res.u - truth[0]), abs(res.v - truth[1]))
 
 
+def corner_frame(degrees, focal):
+    """镜头朝向纸心，沿距纸面 500mm 的直线行驶，模拟 AB 两端的横版 A4。"""
+    angle = np.radians(degrees)
+    distance = 500 / np.cos(angle)
+    image = np.full((960, 1280), 230, np.uint8)
+    for inset, gray in ((0, 15), (18, 230)):
+        x, y = (rect_quad(297, 210, inset) - [148.5, 105]).T
+        scale = focal / (distance + x*np.sin(angle))
+        corners = np.array([320+scale*x*np.cos(angle), 240+scale*y]).T
+        cv2.fillConvexPoly(image, np.rint(corners*2).astype(np.int32), gray)
+    return cv2.resize(image, (640, 480), interpolation=cv2.INTER_AREA)
+
+
 def main():
     print("[smoke] 1. 正样本：240x170 黑框（带宽按物理比例），中心应落在 (320, 240) 附近")
     res = detect_black_frame(draw_frame(320, 240, 240, 170))
@@ -104,6 +117,15 @@ def main():
         err = _center_error(res, truth)
         check("透视中心误差 <= 3px", err <= 3.0,
               "err=%.2fpx center=(%.1f, %.1f) truth=(%.1f, %.1f)" % (err, res.u, res.v, truth[0], truth[1]))
+
+    for focal in (600, 750, 900):
+        for sign in (-1, 1):
+            tracker = CenterTracker()
+            frames = [tracker.track(corner_frame(sign*a, focal))
+                      for a in np.arange(35, 45.01, .25)]
+            check("拐角连续跟踪 f=%d 方向=%+d" % (focal, sign),
+                  all(r.valid and abs(r.raw_u-320) < 3 and abs(r.raw_v-240) < 3
+                      for r in frames))
 
     print("[smoke] 2. 负样本：空白画面应判 no_proposal，不得伪检出")
     res = detect_black_frame(np.full((480, 640), 235, np.uint8))

@@ -10,13 +10,14 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-08 22:08:49
-    config.py                    sha1=0f345064b158
+生成时间：2026-12-15 10:34:36
+    config.py                    sha1=de437e442b0d
     main.py                      sha1=c68e3bb2cf72
-    target_api.py                sha1=7b8df44fb443
+    target_api.py                sha1=ad5330a26c92
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=a4578a955777
-    vision/logic.py              sha1=873310130ea7
+    vision/heading.py            sha1=87890bd9a624
+    vision/logic.py              sha1=3efe1c7da221
     vision/maixvision_stream.py  sha1=c30d784f26a0
     vision/output.py             sha1=313b25edbe8d
     vision/poll.py               sha1=992056fd530e
@@ -26,7 +27,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': '0f345064b158228f9fbfffdbce9b0268d250f750', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': '313b25edbe8da480697c424be8d5a055c5943e3d', 'vision/logic.py': '873310130ea71cf98098295c7c9421255bc0e27c', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': '7b8df44fb4432cc20b8e675e1f77d4a532e625aa', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': 'de437e442b0d044a9f87c01dceeedd8e6e7d22e5', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': 'a4578a9557779521fea57262ea0a67d69c0aa05a', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': '313b25edbe8da480697c424be8d5a055c5943e3d', 'vision/logic.py': '3efe1c7da2217805f784805ff5a28541f59311d9', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -101,8 +102,9 @@ class Config:
     # ⚠ 未经标定：上电若"越追越偏"，把对应项翻成 +1。
     DIR_SIGN_YAW = -1
     DIR_SIGN_PITCH = -1
-    PULSE_PER_PX_YAW = 3.67       # ★ 主参数，必须用实机开环标定替换
-    PULSE_PER_PX_PITCH = 3.67
+    # 11-13 的 80 脉冲约 141px，先按同焦距、两轴同传动估算。上板分轴复测。
+    PULSE_PER_PX_YAW = 0.568
+    PULSE_PER_PX_PITCH = 0.568
     GAIN_YAW = 0.5                # 被 AIM_PROFILE 覆盖，实际值见文件末尾 profiles
     GAIN_PITCH = 0.5              # 同上
     DEADBAND_PX = 2.0             # 每轴死区；1 脉冲约 1.8px，死区小于它会在两点间来回跳
@@ -182,7 +184,8 @@ class Config:
     # 连改三次说明"固连"在漂：再次偏移先查激光笔支架是否松动、镜头是否被碰，
     # 不要只靠改常量把当前机械状态追着记。
     LASER_U_NOMINAL = 299
-    LASER_V_NOMINAL = 179
+    LASER_V_NOMINAL = 180
+
     LASER_ROI_RADIUS = 64
     LASER_MODE = "fixed"
     LASER_MIN_PEAK = 140.0
@@ -213,7 +216,7 @@ class Config:
     GIMBAL_CALIBRATED = True      # 改过脉冲/像素后若闭环发散，先置 False 只跑识别
     # ---- 开机自标定：第一段稳定目标上自己走四步探针，测换算系数与方向 ----
     #   测完直接写进运行期 tuning，不改磁盘配置；日志会打印可粘贴的 config 行。
-    AUTO_CALIBRATE = True
+    AUTO_CALIBRATE = False        # 调试标定和上电搜索互斥，手动开启时标定优先
     CAL_PROBE_PULSES = 60         # 探针脉冲数（3200 细分下约 6.8°）
     CAL_PROBE_DEG_S = 120.0        # 探针速度：慢，能看清
     CAL_RAMP_S = 0.15             # 起停斜坡
@@ -222,7 +225,20 @@ class Config:
     CAL_START_TIMEOUT_S = 10.0    # 开机等目标超时：超了就保留配置值直接追踪
     CAL_VALID_FRAMES = 4          # 起始锁定需要连续几帧
     CAL_STABLE_PX = 3.0           # 这几帧中心的最大离散度
-    SEARCH_ANGLE_DEG = 60.0       # 从启动位置向左右各扫 60 度；确认机械行程后启用
+    AUTO_SEARCH_ON_BOOT = True    # 首张新鲜帧无目标才动，STOP 不会被自动搜索覆盖
+    SEARCH_ANGLE_DEG = 90.0       # 上电点→左→原点→右→原点，先核对行程和线缆
+    YAW_GEAR_RATIO = 1.0          # 云台 yaw 转一圈对应电机转数，暂按直驱
+    IMU_ENABLED = True            # 主板必须随镜头转动
+    IMU_YAW_SIGN = 1              # 沿静止加速度方向投影，左转应为正
+    IMU_SAMPLE_HZ = 100
+    IMU_MAX_GAP_S = 0.06         # 采样中断后丢弃旧航向
+    IMU_HOLD_S = 0.25            # 从最后一次看到黑框的采图时刻起计
+    IMU_MAX_CORRECTION_DEG = 12.0
+    TURN_MIN_DPS = 10.0          # 仅在上次运动已结束、相机仍明显转动时启用
+    TURN_LEAD_S = 0.08           # 用最近的剩余转速预估下一段运动期间的偏移
+    TURN_MAX_LEAD_DEG = 6.0
+    TURN_RAMP_S = 0.025          # 转弯期间沿用现有速度和脉冲上限，缩短启停时间
+    RECT_PERSPECTIVE_RATIO = 1.20  # 近正方形时要求对边明显近大远小
     SELF_TEST_ANGLE_DEG = 5.0     # 自检按左、右、上、下往返，结束回到起点
     MANUAL_RPM = 120              # 恢复 1.10 已知可用值（15rpm 实测不动）
     MANUAL_ACC = 80               # 恢复 1.10 已知可用值
@@ -495,6 +511,177 @@ class LatestFrameWorker:
             durations = list(self._durations)
         return dict(valid_fps=fps, valid_low1=low1,
                     worker_p95_ms=float(np.percentile(durations, 95)) if durations else 0.)
+'''
+
+# ===== vision.heading  (vision/heading.py) =====
+_MOD_SRC['vision.heading'] = r'''
+"""随相机转动的 MaixCAM2 六轴 IMU。仅积分两次观测间的航向变化。"""
+from collections import deque
+import math
+import threading
+import time
+
+
+class YawHistory:
+    """按单调时钟记录连续采样段，查询时对采图时刻做线性插值。"""
+
+    def __init__(self, cfg):
+        self.gap = cfg.IMU_MAX_GAP_S
+        self.sign = cfg.IMU_YAW_SIGN
+        self.samples = deque(maxlen=int(cfg.IMU_SAMPLE_HZ * (cfg.RESULT_MAX_AGE_S +
+                                                             cfg.IMU_HOLD_S + 1)))
+        self.lock = threading.Lock()
+        self.up = None
+
+    def push(self, stamp, acc, gyro):
+        with self.lock:
+            if self.samples and not 0 < stamp - self.samples[-1][0] <= self.gap:
+                self.samples.clear()
+                self.up = None
+            norm = math.sqrt(sum(v*v for v in acc))
+            if not all(map(math.isfinite, (stamp, norm, *gyro))) or max(map(abs, gyro)) >= 999:
+                self.samples.clear()
+                self.up = None
+                return
+            # 比赛中板子可能竖装。低通估计竖直轴，减小车身加速对投影的影响。
+            if 0.85 <= norm <= 1.15:
+                unit = tuple(v/norm for v in acc)
+                if self.up is None:
+                    self.up = unit
+                else:
+                    self.up = tuple(.96*a + .04*b for a, b in zip(self.up, unit))
+            if self.up is None:
+                return
+            rate = self.sign * sum(a*b for a, b in zip(self.up, gyro))
+            yaw = 0.
+            if self.samples:
+                t, previous, last_rate = self.samples[-1]
+                yaw = previous + (rate + last_rate) * .5 * (stamp - t)
+            self.samples.append((stamp, yaw, rate))
+
+    def delta(self, captured, now):
+        """采图到最近样本间的相机转角（左正）。不跨缺口，不外推旧角速度。"""
+        with self.lock:
+            if len(self.samples) < 2 or captured < self.samples[0][0]:
+                return None
+            # 处理串口期间采样线程可能又写入了一帧，跳过决策时刻之后的数据。
+            history = reversed(self.samples)
+            for right, current, _ in history:
+                if right <= now + 1e-9:
+                    break
+            else:
+                return None
+            if now - right > self.gap or captured > now:
+                return None
+            if captured >= right:
+                return 0.
+            end = current
+            for t, angle, _ in history:
+                if t <= captured:
+                    return current - (angle + (end-angle)*(captured-t)/(right-t))
+                right, end = t, angle
+        return None
+
+
+class CameraIMU(YawHistory):
+    """独立采样，不访问串口。SDK 缺失或读数异常时允许视觉独立工作。"""
+
+    def __init__(self, cfg, clock, sensor):
+        super().__init__(cfg)
+        self.clock, self.sensor = clock, sensor
+        self.period = 1.0 / cfg.IMU_SAMPLE_HZ
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._run, name='camera-imu', daemon=True)
+        self.thread.start()
+
+    @classmethod
+    def open(cls, cfg, clock):
+        if not cfg.IMU_ENABLED:
+            return None
+        try:
+            from maix.ext_dev import imu
+            sensor = imu.IMU('lsm6dsowtr', mode=imu.Mode.DUAL,
+                             acc_odr=imu.AccOdr.ACC_ODR_104,
+                             gyro_odr=imu.GyroOdr.GYRO_ODR_104,
+                             gyro_scale=imu.GyroScale.GYRO_SCALE_1000DPS)
+            calibrated = sensor.calib_gyro_exists()
+            if calibrated:
+                sensor.load_calib_gyro()
+            print('[imu] camera yaw, saved_bias=%s sign=%s' % (calibrated, cfg.IMU_YAW_SIGN))
+            return cls(cfg, clock, sensor)
+        except Exception as exc:
+            print('[imu] vision only: %s' % exc)
+            return None
+
+    def _run(self):
+        try:
+            while not self.done.is_set():
+                data = self.sensor.read_all(True, False)  # 已加载的零偏，角速度单位 °/s
+                a, g = data.acc, data.gyro
+                self.push(self.clock.perf_counter(), (a.x, a.y, a.z), (g.x, g.y, g.z))
+                self.done.wait(self.period)
+        except Exception as exc:
+            with self.lock:
+                self.samples.clear()
+            print('[imu] read failed, vision only: %s' % exc)
+
+    def close(self):
+        self.done.set()
+        self.thread.join(timeout=.5)
+
+
+class HeadingReference:
+    """每张有效帧重设黑框方向为零。仅保存当时的水平偏差和采图时间。"""
+
+    def __init__(self, cfg, history):
+        self.cfg, self.history = cfg, history
+        self.reset()
+
+    def reset(self):
+        self.anchor = None
+
+    def correct(self, result, now, tune, settled_at=None):
+        visible = result.get('valid') and result.get('aim_valid') and not result.get('hold')
+        if visible:
+            self.anchor = (result['captured_at'], result['dx'])
+        elif result.get('valid') or result.get('hold'):
+            self.reset()  # 例如光斑无效，不允许绕过视觉的禁止控制信号
+        if not self.anchor or self.history is None:
+            return result, 'vision'
+        stamp, dx = self.anchor
+        if not 0 <= now-stamp <= self.cfg.IMU_HOLD_S:
+            self.reset()
+            return result, 'vision'
+        delta = self.history.delta(stamp, now)
+        scale = tune['ppp'] * tune['sign']
+        if delta is None or not math.isfinite(scale) or not scale:
+            self.reset()
+            return result, 'vision'
+        # 镜头自身的转动已包含车身和云台，不能再叠加一次电机命令。
+        ppd = self.cfg.MOTOR_PULSES_PER_REV * self.cfg.YAW_GEAR_RATIO / 360.
+        error = dx*scale/ppd - delta
+        limit = self.cfg.IMU_MAX_CORRECTION_DEG
+        if visible:
+            if abs(delta) > limit:
+                self.reset()
+                return dict(result, aim_valid=False), 'turn_too_fast'
+            # 仅在上次 yaw 动作已结束时估计车身转动。动作中 IMU 也会测到
+            # 云台自身转速，不能直接拿来预测下一次动作。
+            if settled_at is not None and stamp > settled_at and error:
+                window = .02
+                change = self.history.delta(now-window, now)
+                if change is not None and change*error < 0:
+                    rate = abs(change)/window
+                    if rate >= self.cfg.TURN_MIN_DPS:
+                        lead = min(rate*self.cfg.TURN_LEAD_S, self.cfg.TURN_MAX_LEAD_DEG)
+                        error += math.copysign(lead, error)
+                        return dict(result, dx=error*ppd/scale, turning=True), 'turn'
+            return dict(result, dx=error*ppd/scale), 'vision+imu'
+        if abs(error) > limit:
+            self.reset()
+            return result, 'vision'
+        # 短暂丢框只更新 yaw，不伪造视觉 valid，也不沿用上次 pitch 偏差。
+        return dict(result, aim_valid=True, dx=error*ppd/scale, dy=0.), 'imu_hold'
 '''
 
 # ===== vision.algo  (vision/algo.py) =====
@@ -2435,12 +2622,13 @@ import numpy as np
 from .algo import (deviation, edge_lengths, order_quad, profile_samples,
                    project_points, quad_diagonal_center, rect_quad,
                    refine_sample_points, sample_points, valid_quad)
+from .heading import CameraIMU, HeadingReference
 from .output import (Preview, TouchButtons, aligned_frame, apply_commands, display_result,
                     draw_preview, perf_line, stop_motion)
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.4.3-2026-12-08"
+BUILD_ID = "2.5.0-2026-12-15"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -2536,6 +2724,7 @@ class RectangleCenterDetector:
         self.min_edge_contrast = float(getattr(config, "MIN_EDGE_CONTRAST", 20.0))
         self.tape_mm = float(getattr(config, "BLACK_FRAME_MM", 18.0))
         self.aspect_min = float(getattr(config, "RECT_ASPECT_MIN", 1.05))
+        self.perspective_ratio = float(config.RECT_PERSPECTIVE_RATIO)
         self.aspect_max = float(getattr(config, "RECT_ASPECT_MAX", 3.40))
         self.short_mm = float(getattr(config, "TARGET_SHORT_MM", 210.0))
         self.long_mm = float(getattr(config, "TARGET_LONG_MM", 297.0))
@@ -2640,10 +2829,15 @@ class RectangleCenterDetector:
         q = order_quad(q)
         if not self._valid_quad(q, gray.shape):
             return None
-        # 正方框（显示器、窗格）在这一步出局：靶纸的外框/纸边都不是正方形。
-        # 这道门与带宽门互补 —— 带宽门管"暗带厚不厚"，它管"框像不像靶纸"。
-        if not (self.aspect_min <= _aspect_py(q) <= self.aspect_max):
+        aspect = _aspect_py(q)
+        if aspect > self.aspect_max:
             return None
+        if aspect < self.aspect_min:
+            # 横版 A4 在赛道拐角可能投影成近正方形。仅明显近大远小的梯形
+            # 可以继续接受后续带宽、覆盖率验证，正视方框仍然拒绝。
+            a, b, c, d = edge_lengths(q)
+            if max(a/c, c/a, b/d, d/b) < self.perspective_ratio:
+                return None
         best = None
         layouts = self._physical_layouts(q)
         cached = self._layout
@@ -3184,7 +3378,7 @@ class GimbalAim:
             return self._emit(dx, dy, {"yaw": None, "pitch": None})
         coarse_px = float(getattr(self.cfg, "COARSE_PX", 0.0))
         self.state = COARSE if (coarse_px > 0 and max(abs(dx), abs(dy)) > coarse_px) else FINE
-        cmds = {"yaw": self._axis_command("yaw", dx, now),
+        cmds = {"yaw": self._axis_command("yaw", dx, now, result.get('turning', False)),
                 "pitch": self._axis_command("pitch", dy, now)}
         return self._emit(dx, dy, cmds)
 
@@ -3249,7 +3443,7 @@ class GimbalAim:
             self._capture_after[name] = now
             self._direction[name] = 0.
 
-    def _axis_command(self, axis, error, now):
+    def _axis_command(self, axis, error, now, turning=False):
         cfg = self.cfg
         if self.state == FAULT:
             self._gate[axis] = "fault"
@@ -3308,8 +3502,8 @@ class GimbalAim:
         self.last_command_time[axis] = now
         # 速度按"误差大走得快、误差小走得慢"排，斜坡时间固定；驱动器自己完成
         # 加速—匀速—减速，一条指令就是一次完整动作，不会一顿一顿。
-        rpm, acc = speed_profile(self._speed(error),
-                                 float(getattr(cfg, "AIM_RAMP_S", 0.12)))
+        ramp = cfg.TURN_RAMP_S if turning else float(getattr(cfg, "AIM_RAMP_S", 0.12))
+        rpm, acc = speed_profile(cfg.AIM_MAX_DEG_S if turning else self._speed(error), ramp)
         self._direction[axis] = error
         self._busy_until[axis] = now+estimate_move_seconds(pulses, rpm, acc, getattr(cfg, "MOTOR_PULSES_PER_REV", 3200))+getattr(cfg, "AIM_MOTION_MARGIN_S", .03)
         return ccw, pulses, rpm, acc
@@ -3324,7 +3518,7 @@ class VisionControl:
     与 `stop_motion` 走执行层；本类不直接写串口。
     """
 
-    def __init__(self, cfg, link=None, aim=None, clock=None, calibrate=None):
+    def __init__(self, cfg, link=None, aim=None, clock=None, calibrate=None, imu=None):
         self.cfg, self.link, self.aim = cfg, link, aim
         self._clock = clock if clock is not None else time
         self.detector = RectangleCenterDetector(cfg)
@@ -3334,6 +3528,7 @@ class VisionControl:
         self.last_capture = -1e9
         self.stale_stopped = True
         self.control_source = 'vision'
+        self.heading = HeadingReference(cfg, imu)
         self.commands = {'yaw': None, 'pitch': None}
         self._action_lock = threading.Lock()
         self._requested_action = None
@@ -3347,6 +3542,9 @@ class VisionControl:
         # 开机自标定：拿到第一段稳定目标后自己走四步探针，测换算系数与方向。
         auto = bool(getattr(cfg, 'AUTO_CALIBRATE', False)) if calibrate is None else bool(calibrate)
         self._calib_done = not (auto and link is not None and aim is not None)
+        self._boot_search = (cfg.AUTO_SEARCH_ON_BOOT and self._calib_done and
+                             not self._manual_hold and cfg.GIMBAL_CALIBRATED)
+        self._resume_after = -1e9
         self._calib = None if self._calib_done else {
             'axis': 'yaw', 'phase': 'wait', 'points': [], 'n': 0, 'offset': 0,
             'center0': None, 'plus': None, 'back': None, 'minus': None,
@@ -3513,6 +3711,8 @@ class VisionControl:
         return name
 
     def _start_action(self, name, now):
+        self._boot_search = False
+        self.heading.reset()
         if not self._stop_motion(now):
             return
         self._action = None
@@ -3526,13 +3726,19 @@ class VisionControl:
             return
         ppr = int(self.cfg.MOTOR_PULSES_PER_REV)
         angle = float(self.cfg.SEARCH_ANGLE_DEG if name == 'search' else self.cfg.SELF_TEST_ANGLE_DEG)
-        pulses = round(ppr * angle / 360.0)
-        if ppr <= 0 or not 0 < angle <= 60 or pulses <= 0:
+        ratio = float(self.cfg.YAW_GEAR_RATIO) if name == 'search' else 1.
+        if (ppr <= 0 or not 0 < angle <= (90 if name == 'search' else 60)
+                or not math.isfinite(ratio) or ratio <= 0):
             self.aim.fault('invalid_action_angle')
             return
+        pulses = round(ppr * ratio * angle / 360.0)
+        if not 0 < pulses <= 0xffffffff:
+            self.aim.fault('invalid_action_pulses')
+            return
         if name == 'search':
-            self._action_steps = (('yaw', True, pulses), ('yaw', False, 2*pulses),
-                                  ('yaw', True, pulses))
+            # 四条独立相对位移，中心点有独立停稳和观测机会。
+            self._action_steps = tuple(('yaw', left, pulses)
+                                       for left in (True, False, False, True))
             self.detector.reset()
         else:
             self._action_steps = (('yaw', True, pulses), ('yaw', False, 2*pulses),
@@ -3550,14 +3756,27 @@ class VisionControl:
                 return
             self._action = None
             self.aim.reset()
+            self._resume_after = now
+            self.stale_stopped = True
+            if result.get('aim_valid'):
+                self.heading.correct(result, now, self.aim.tuning['yaw'])
             print('[gimbal] target acquired; tracking')
+            return
+        if self._action == 'search' and result is None:
+            # 没有新画面时不能开始下一段。摄像头断流时中止本次搜索。
+            if self._action_index and now-self.last_capture > self.cfg.RESULT_MAX_AGE_S:
+                if not self._stop_motion(now):
+                    return
+                self._action = None
+                self._manual_hold = True
+                print('[gimbal] search stopped: camera stale')
             return
         if now < self._action_ready_at:
             return
         if self._action_index >= len(self._action_steps):
             print('[gimbal] %s complete' % self._action)
+            self._manual_hold = self._action != 'search'
             self._action = None
-            self._manual_hold = True
             return
         axis, ccw, pulses = self._action_steps[self._action_index]
         rpm, acc = int(self.cfg.MANUAL_RPM), int(self.cfg.MANUAL_ACC)
@@ -3621,6 +3840,8 @@ class VisionControl:
 
     def _control(self, result, now, new_measurement):
         self.commands = {'yaw': None, 'pitch': None}
+        if new_measurement:
+            self.control_source = 'vision'
         link, aim = self.link, self.aim
         if link is None or aim is None:
             return
@@ -3638,6 +3859,10 @@ class VisionControl:
             aim.fault('link:%s' % feedback.get('reason'))
             return
         requested = self._take_action()
+        if requested is None and self._boot_search and new_measurement:
+            self._boot_search = False
+            if not result.get('valid') or result.get('hold'):
+                requested = 'search'
         if requested is not None:
             if not self._calib_done:
                 self._calib_abort('按键打断', now)
@@ -3646,6 +3871,7 @@ class VisionControl:
             if aim.state == 'FAULT':
                 return
         if self._action is not None:
+            self.control_source = self._action
             self._advance_action(result if new_measurement else None, now)
             return
         if self._manual_hold:
@@ -3661,14 +3887,23 @@ class VisionControl:
             if self._calib_step(result, now, new_measurement):
                 return
         if not new_measurement:
-            if (result is not None and result.get('stage') == 'stale' or now-self.last_capture > self.cfg.RESULT_MAX_AGE_S) and not self.stale_stopped:
-                self._stop_motion(now)
-                aim.update({'aim_valid': False}, now=now)
-                self.stale_stopped = True
+            if (result is not None and result.get('stage') == 'stale' or
+                    now-self.last_capture > self.cfg.RESULT_MAX_AGE_S):
+                self.heading.reset()
+                if not self.stale_stopped:
+                    if not self._stop_motion(now):
+                        return
+                    aim.update({'aim_valid': False}, now=now)
+                    self.stale_stopped = True
             return
+        if result.get('captured_at', now) <= self._resume_after:
+            return
+        result, self.control_source = self.heading.correct(
+            result, now, aim.tuning['yaw'], max(aim._busy_until['yaw'], self._resume_after + .03))
         if not result or not result.get('aim_valid'):
             if not self.stale_stopped:
-                self._stop_motion(now)
+                if not self._stop_motion(now):
+                    return
             self.stale_stopped = True
         else:
             self.stale_stopped = False
@@ -3767,6 +4002,7 @@ def _capture_loop(cfg, clock, app, image, state, build_id):
                   (metrics['valid_fps'], metrics['valid_low1'], metrics['worker_p95_ms']))
             if state['aim'] is not None:
                 print(state['aim'].status_line())
+                print('[heading] source=%s' % controller.control_source)
             if p95 > 100:
                 preview.warn_slow_once(p95)
             if loop_avg > MAIN_LOOP_SLOW_MS:
@@ -3792,6 +4028,7 @@ def _release(state):
             if stop_motion(link, None, time.perf_counter()) is False:
                 errors.append(RuntimeError('stop on exit failed'))
         close(link)
+    close(state.get('imu'))
     close(state.get('preview'))
     close(state.get('camera'))
     if errors:
@@ -3825,7 +4062,9 @@ def run():
                 preview.buttons = state['buttons']
             except Exception as exc:
                 print('[touch] unavailable: %s' % exc)
-        controller = state['controller'] = VisionControl(cfg, state['link'], state['aim'], clock=clock)
+        state['imu'] = CameraIMU.open(cfg, clock) if cfg.ENABLE_GIMBAL else None
+        controller = state['controller'] = VisionControl(cfg, state['link'], state['aim'],
+                                                        clock=clock, imu=state['imu'])
         worker = state['worker'] = LatestFrameWorker(controller.process, controller.idle,
                                                     cfg.VISION_ASYNC, clock=clock)
         print('[rect-center] %s search_width=%d tape=%.0fmm edge=%d refine=%d track_radius=%d '
@@ -4186,8 +4425,10 @@ class AimLoop:
             if self.link.enable() is False:
                 self.aim.fault("enable_failed")
         from vision.logic import VisionControl
+        from vision.heading import CameraIMU
+        self.imu = CameraIMU.open(self.cfg, self.clock) if enable_motors else None
         self.control = VisionControl(self.cfg, self.link, self.aim,
-                                     clock=self.clock, calibrate=False)
+                                     clock=self.clock, calibrate=False, imu=self.imu)
 
     def step(self, frame, now=None):
         if self.closed:
@@ -4203,7 +4444,7 @@ class AimLoop:
             self.control.idle()
 
     def request_search(self):
-        """请求左右各 60 度搜索；识别到黑框后自动切回闭环。"""
+        """以当前位置为本轮原点分段搜索，识别到黑框后切回闭环。"""
         if not self.closed:
             self.control.request_action('search')
 
@@ -4224,6 +4465,8 @@ class AimLoop:
         try:
             self.stop()
         finally:
+            if self.imu is not None:
+                self.imu.close()
             if self.link is not None:
                 self.link.close()
 '''
@@ -4279,9 +4522,9 @@ if __name__ == "__main__":
         print("MaixPy SDK unavailable. PC: python -B tools/check_app.py")
 '''
 
-_MOD_ORDER = ('config', 'vision.poll', 'vision.algo', 'vision.maixvision_stream', 'vision.zdt', 'vision.output', 'vision.logic', 'vision', 'target_api')
+_MOD_ORDER = ('config', 'vision.poll', 'vision.heading', 'vision.algo', 'vision.maixvision_stream', 'vision.zdt', 'vision.output', 'vision.logic', 'vision', 'target_api')
 
-_REL_OF = {'config': 'config.py', 'vision.poll': 'vision/poll.py', 'vision.algo': 'vision/algo.py', 'vision.maixvision_stream': 'vision/maixvision_stream.py', 'vision.zdt': 'vision/zdt.py', 'vision.output': 'vision/output.py', 'vision.logic': 'vision/logic.py', 'vision': 'vision/__init__.py', 'target_api': 'target_api.py'}
+_REL_OF = {'config': 'config.py', 'vision.poll': 'vision/poll.py', 'vision.heading': 'vision/heading.py', 'vision.algo': 'vision/algo.py', 'vision.maixvision_stream': 'vision/maixvision_stream.py', 'vision.zdt': 'vision/zdt.py', 'vision.output': 'vision/output.py', 'vision.logic': 'vision/logic.py', 'vision': 'vision/__init__.py', 'target_api': 'target_api.py'}
 
 _pkg = _types.ModuleType("vision")          # 造出虚拟包 vision
 _pkg.__path__ = []
