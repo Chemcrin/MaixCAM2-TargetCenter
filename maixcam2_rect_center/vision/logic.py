@@ -39,7 +39,7 @@ from .output import (Preview, TouchButtons, aligned_frame, apply_commands, displ
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.7.0-2026-12-15"
+BUILD_ID = "2.8.0-2026-12-15"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -576,6 +576,7 @@ class RectangleCenterDetector:
                     confidence=float(np.mean(cand["coverage"])),
                     width_mm=float(self.model_mm[0]), height_mm=float(self.model_mm[1]),
                     rect_to_image=cand["rect_to_image"],
+                    plane_size_mm=(cand["width_mm"], cand["height_mm"]),
                     partial=False, hold=False, lost=0)
 
 
@@ -719,6 +720,42 @@ HOLD = "HOLD"        # 视觉失效，保持不动
 FAULT = "FAULT"      # 链路/机械故障，停机不再发指令
 
 
+def reference_distance_mm(result):
+    """把参考点投回纸面，解二元一次方程，保留横放和竖放的物理尺寸对应关系。"""
+    matrix = result.get('rect_to_image')
+    dims = result.get('plane_size_mm')
+    if matrix is None or dims is None or 'laser_u' not in result or 'laser_v' not in result:
+        return None
+    u, v = result['laser_u'], result['laser_v']
+    (a, b, c), (d, e, f), (g, h, i) = matrix.tolist()
+    a, b, c = a-u*g, b-u*h, u*i-c
+    d, e, f = d-v*g, e-v*h, v*i-f
+    det = a*e - b*d
+    if abs(det) < 1e-9:
+        return None
+    radius = math.hypot((c*e-b*f)/det-dims[0]/2, (a*f-c*d)/det-dims[1]/2)
+    return radius if math.isfinite(radius) else None
+
+
+class RingStats:
+    """从首次进入第一环开始统计，新一轮选题时重建，停止后保留读数。"""
+    def __init__(self):
+        self.peak = None
+        self.total = self.outside = self.missing = 0
+
+    def record(self, frame):
+        radius = frame.get('ref_mm') if frame.get('valid') and not frame.get('hold') else None
+        if radius is None:
+            if self.total:
+                self.missing += 1
+            return
+        if not self.total and radius > 20.:
+            return
+        self.peak = max(self.peak or 0., radius)
+        self.total += 1
+        self.outside += int(radius > 20.)
+
+
 class MotionFollow:
     """按实际下发节拍观察剩余偏差，避免在电机等待期间按视频帧数累加。"""
 
@@ -730,29 +767,57 @@ class MotionFollow:
         self.error = 0.
         self.pulses = 0
         self.extra = 0.
+        self.lead = 0.
+        self._sample = None
+        self._rate = 0.
+
+    def sample(self, error, captured, age, visible):
+        """只预测连续两帧都在远离中心的分量，收敛和反向时不外推。"""
+        previous, rate = self._sample, self._rate
+        self.lead = self._rate = 0.
+        if not visible or not 0 <= age <= self.cfg.FOLLOW_MAX_AGE_S:
+            self.reset()
+            return
+        self._sample = (captured, error)
+        if previous is None:
+            return
+        t, old = previous
+        dt = captured-t
+        if not .012 <= dt <= .10 or abs(error-old) > 12 or old*error < 0:
+            return
+        self._rate = (error-old)/dt
+        if self._rate * rate <= 0 or self._rate*error <= 0:
+            return
+        speed = min(abs(self._rate), abs(rate))
+        if speed >= 10:
+            self.lead = min(self.cfg.FOLLOW_LEAD_PX, speed*(age+self.cfg.FOLLOW_LEAD_S),
+                            abs(error)*.9)
 
     def observe(self, error, visible, age, turning):
         cfg = self.cfg
         enabled = (cfg.FOLLOW_ENABLED and visible and not turning
                    and 0 <= age <= cfg.FOLLOW_MAX_AGE_S
                    and cfg.DEADBAND_PX < abs(error) <= cfg.FOLLOW_MAX_ERROR_PX)
-        if not enabled or error*self.error <= 0:
-            self.reset()
+        if not enabled or error*self.error < 0:
+            self.error = self.extra = 0.
+            self.pulses = 0
         return enabled
 
     def correction(self, error, ppp, gain, limit):
         cfg = self.cfg
         size = abs(error)
         base = size * ppp * min(1., max(gain, cfg.FOLLOW_GAIN))
-        extra = 0.
-        if self.pulses and size > cfg.DEADBAND_PX+1:
+        extra = self.lead * ppp
+        if self.pulses and size <= .60*abs(self.error):
+            extra = 0.
+        elif self.pulses and size > cfg.DEADBAND_PX+1:
             # 若上一步后偏差收小 40% 或更多，立刻退回比例修正；
             # 否则按剩余比例连续衰减。偏差继续扩大时补偿本次增长的一部分。
             previous = abs(self.error)
-            retain = min(1., max(0., (size/previous-.60)/.40))
+            retain = min(1., max(0., (size/previous-.60)/.30))
             growth = max(0., size-previous)
-            extra = retain * cfg.FOLLOW_CARRY * self.pulses + .5 * ppp * growth
-            extra = min(extra, cfg.FOLLOW_EXTRA_LIMIT, 2*ppp*(size-cfg.DEADBAND_PX))
+            extra = retain * cfg.FOLLOW_CARRY * self.pulses + max(extra, .75 * ppp * growth)
+        extra = min(extra, cfg.FOLLOW_EXTRA_LIMIT, 3*ppp*max(0., size-cfg.DEADBAND_PX))
         self.error, self.extra = error, extra
         self.pulses = min(limit, max(1, int(round(base+extra))))
         return self.pulses
@@ -847,7 +912,10 @@ class GimbalAim:
                 self._diverge = {"yaw": 0, "pitch": 0}
         self._last_measurement_time = self._captured_at = captured
         self._lost = 0
+        visible = result.get('valid', True)
         for axis, error in (("yaw", dx), ("pitch", dy)):
+            self._follow[axis].sample(error, captured, now-captured,
+                                      visible and not result.get('turning', False))
             if self._busy_until[axis] > now and (abs(error) <= self._deadband() or error*self._direction[axis] < 0):
                 self._stops.append(axis)
                 self._busy_until[axis] = now
@@ -856,12 +924,11 @@ class GimbalAim:
         if abs(dx) <= deadband and abs(dy) <= deadband:
             self._previous_error = {'yaw': 0., 'pitch': 0.}
             for follow in self._follow.values():
-                follow.reset()
+                follow.observe(0., visible, now-captured, False)
             self.state = SETTLE
             return self._emit(dx, dy, {"yaw": None, "pitch": None})
         coarse_px = float(getattr(self.cfg, "COARSE_PX", 0.0))
         self.state = COARSE if (coarse_px > 0 and max(abs(dx), abs(dy)) > coarse_px) else FINE
-        visible = result.get('valid', True)
         cmds = {"yaw": self._axis_command("yaw", dx, now, result.get('turning', False), visible),
                 "pitch": self._axis_command("pitch", dy, now, visible=visible)}
         self._previous_error = {'yaw': dx if visible else 0., 'pitch': dy if visible else 0.}
@@ -1051,6 +1118,7 @@ class VisionControl:
         self.task = None
         self.task_started = None
         self.task_found_s = None
+        self.ring = RingStats()
         self.task_end = None
         self._manual_hold = task_menu or not getattr(cfg, 'AUTO_TRACK_ON_BOOT', True)
         self._cmd_prints = 0
@@ -1231,8 +1299,12 @@ class VisionControl:
         return name or (None, None)
 
     def _start_request(self, name, stamp, now):
+        if self.task and self.ring.total:
+            print('[ring] %s peak=%.1fmm outside=%d/%d missing=%d' %
+                  (self.task, self.ring.peak, self.ring.outside, self.ring.total, self.ring.missing))
         self.task = self.task_started = self.task_found_s = self.task_end = None
         if name.startswith('Q'):
+            self.ring = RingStats()
             self.task, self.task_started = name, stamp
             self._start_action('search', now)
             if not self._action:
@@ -1355,6 +1427,7 @@ class VisionControl:
         dv = deviation(self.laser_state, result, use_raw=self.cfg.AIM_USE_RAW) if self.laser_state else None
         if dv is not None:
             result.update(laser_u=self.laser_state['u'], laser_v=self.laser_state['v'], dx=dv[0], dy=dv[1])
+            result['ref_mm'] = reference_distance_mm(result)
         result['aim_valid'] = dv is not None
         output = self.accept_result(result, captured_at)
         return dict(result=output, detector_result=result,
@@ -1372,6 +1445,11 @@ class VisionControl:
         if fresh:
             self.last_capture = captured_at
         self._control(output, now, new_measurement=fresh)
+        if self.task_found_s is not None and self.aim.state != FAULT:
+            self.ring.record(output)
+        if self.ring.total:
+            output.update(ref_peak_mm=self.ring.peak, outside=self.ring.outside,
+                          measured=self.ring.total, missing=self.ring.missing)
         output.update(aim_state=self.aim.state if self.aim else None, cmds=dict(self.commands),
                       control_source=self.control_source, task=self.task,
                       found_s=self.task_found_s, task_end=self.task_end)

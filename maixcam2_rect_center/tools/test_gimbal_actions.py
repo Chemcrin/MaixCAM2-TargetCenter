@@ -2,13 +2,14 @@
 import os
 import sys
 import unittest
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from config import Config
 from vision.heading import YawHistory
 from vision.zdt import estimate_move_seconds
-from vision.logic import GimbalAim, VisionControl
+from vision.logic import GimbalAim, VisionControl, MotionFollow, reference_distance_mm
 from vision.output import TouchButtons
 
 
@@ -226,6 +227,22 @@ class TaskTest(unittest.TestCase):
             self.assertIsNone(self.frame(4.6, True, 10)['cmds']['yaw'])
             self.assertIsNone(self.control.task)
 
+    def test_ring_counts_only_after_entry_and_freezes_at_stop(self):
+        def measure(t, radius):
+            self.clock.now = t
+            return self.control.accept_result(dict(valid=True, aim_valid=True,
+                                                   dx=0, dy=0, ref_mm=radius), t)
+        self.control.request_action('Q2')
+        self.assertNotIn('ref_peak_mm', measure(1.1, 40))
+        self.assertEqual(measure(1.2, 20)['outside'], 0)
+        self.frame(1.3)
+        self.assertEqual(measure(1.4, 24)['outside'], 1)
+        self.control.request_action('stop')
+        out = measure(1.5, 90)
+        self.assertEqual((out['ref_peak_mm'], out['measured'], out['missing']), (24, 2, 1))
+        self.control.request_action('Q3')
+        self.assertNotIn('ref_peak_mm', measure(1.6, 30))
+
     def test_timeout_from_press_and_retry(self):
         self.control.request_action('Q2')
         for i in range(1,75):
@@ -258,6 +275,31 @@ class TaskTest(unittest.TestCase):
 
 
 class MotionFollowTest(unittest.TestCase):
+    def test_reference_projection(self):
+        matrix = np.array([[.54, .07, 195], [-.05, .51, 142], [.001, -.0006, 1.]])
+        for w, h in ((297, 210), (210, 297)):
+            p = matrix @ [w/2 + 12, h/2 - 16, 1.]
+            result = dict(rect_to_image=matrix, plane_size_mm=(w, h),
+                          laser_u=p[0]/p[2], laser_v=p[1]/p[2])
+            self.assertAlmostEqual(reference_distance_mm(result), 20.)
+        result.update(rect_to_image=np.zeros((3, 3)))
+        self.assertIsNone(reference_distance_mm(result))
+        self.assertIsNone(reference_distance_mm({}))
+
+    def test_lead_needs_consistent_motion(self):
+        f = MotionFollow(Config)
+        for i, error in enumerate((0, 2, 4, 6, 5, -1, -3, -5)):
+            f.sample(error, 1+i*.04, .04, True)
+            self.assertEqual(f.lead > 0, i in (2, 3, 7))
+            self.assertLessEqual(f.lead, Config.FOLLOW_LEAD_PX)
+        f.sample(-7, 1.32, .2, True)
+        self.assertEqual(f.lead, 0)
+        f.sample(-9, 1.36, .04, True)
+        f.sample(-11, 1.40, .04, True)
+        self.assertEqual(f.lead, 0)
+        f.sample(-13, 1.44, .04, False)
+        self.assertEqual(f.lead, 0)
+
     def test_no_accumulation_until_motion_complete(self):
         aim = GimbalAim(Config)
         def step(t, dx, valid=True):

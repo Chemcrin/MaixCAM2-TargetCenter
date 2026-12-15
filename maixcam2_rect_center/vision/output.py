@@ -190,12 +190,20 @@ def draw_laser_overlay(canvas, laser, result=None, scale=1.0, use_raw=False):
     if dv is not None:
         line2 = "D-CENTER dx=%+.1f dy=%+.1f px" % (dv[0], dv[1])
         line2_color = _TEXT_C2                       # 浅绿：有效
+        radius = result.get('ref_mm')
+        if radius is not None:
+            line1 += '   EST %.1f mm' % radius
+            if radius > 20.:
+                line2_color = _TEXT_C3
     elif result is not None and result.get("valid"):
         line2 = "D-CENTER -- (laser lost)"
         line2_color = _TEXT_C3                       # 浅红：有靶心无光斑
     else:
         line2 = "D-CENTER -- (no black rect)"
         line2_color = _TEXT_C3                       # 浅红：无靶心
+    if result and result.get('ref_peak_mm') is not None:
+        line1 += '  MAX %.1f' % result['ref_peak_mm']
+        line2 += '  OUT %d/%d  MISS %d' % (result['outside'], result['measured'], result['missing'])
     # 面板宽度按两行文字较宽者自适应（固定画布像素，不随 scale 缩放）。
     w = max(cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, .45, 1)[0][0] for t in (line1, line2))
     cv2.rectangle(canvas, (2, 2), (min(canvas.shape[1] - 1, w + 14), PANEL_H - 2), _PANEL_BG, -1)

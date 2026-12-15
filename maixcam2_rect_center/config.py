@@ -180,11 +180,13 @@ class Config:
     FOLLOW_ENABLED = True
     FOLLOW_MAX_AGE_S = 0.12
     FOLLOW_MAX_ERROR_PX = 100.0
-    FOLLOW_RAMP_S = 0.016
+    FOLLOW_RAMP_S = 0.012
     FOLLOW_MARGIN_S = 0.006
     FOLLOW_GAIN = 0.80
-    FOLLOW_CARRY = 0.84          # 动作后同向仍落后时，保留上次修正的一部分
+    FOLLOW_CARRY = 0.92          # 动作后同向仍落后时，保留上次修正的一部分
     FOLLOW_EXTRA_LIMIT = 22      # 额外脉冲数上限，同时受当前剩余误差限制
+    FOLLOW_LEAD_S = 0.060        # 额外考虑下一次出帧和驱动起动的耗时
+    FOLLOW_LEAD_PX = 6.0         # 起步提前量上限，单帧跳变不预测
     AIM_HISTORY_MAX_GAP_S = 0.30
     DIVERGE_GUARD = True          # 发散兜底停机
     DIVERGE_CONFIRM_FRAMES = 6
