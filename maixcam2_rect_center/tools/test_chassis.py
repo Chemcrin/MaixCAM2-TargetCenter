@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config import Config
-from vision.chassis import Chassis, crc8, frame
+from vision.chassis import Chassis, RunTiming, crc8, frame
 from vision.logic import VisionControl, GimbalAim
 from test_gimbal_actions import Clock, Link
 
@@ -58,7 +58,7 @@ class ChassisTest(unittest.TestCase):
         self.assertEqual(self.ops(), 'PG')
         self.assertEqual(self.port.tx[-1][4], 0)
         self.tick(1.12, 'R', 4 << 5)
-        self.assertIn('Q1 RUN N4', self.ctrl.status())
+        self.assertIn('Q1 RUN LAP 0/4', self.ctrl.status())
         self.assertFalse(self.link.calls)
         self.ctrl.request_action('stop')
         self.ctrl.request_action('Q5')
@@ -87,13 +87,60 @@ class ChassisTest(unittest.TestCase):
             self.assertNotIn('G', self.ops())
             self.tick(1.09, mm=20)
             self.assertEqual(self.ops(), 'PG')
-            self.tick(1.18, 'R', (n << 5) | 2, 7)
-            self.assertIn('C2/%d' % (4*n), self.ctrl.status())
+            self.tick(1.12, 'W', n, 7)
+            self.assertIn('WAIT LINE', self.ctrl.status())
+            self.tick(1.18, 'R', (n << 5) | (n-1), 7)
+            self.assertIn('LAP %d/%d' % (n-1, n), self.ctrl.status())
             self.tick(1.32, 'D', n, 12)
-            self.assertIn('DONE N%d 0.3s' % n, self.ctrl.status())
+            self.assertIn('DONE N%d' % n, self.ctrl.status())
             self.assertTrue(self.ops().endswith('S'))
             self.assertIsNone(self.ctrl.task)
             self.assertEqual(self.link.calls[-1], ('stop', None))
+
+    def test_exit_timestamps_and_split_final_reply(self):
+        self.ctrl.request_action('Q4')
+        self.tick(1.)
+        self.tick(1.04, 'A', 1, 10)
+        def mark(index, end, finish=0):
+            body = (bytes((0x5A,)) + self.car.session.to_bytes(2, 'little') +
+                    bytes((index,)) + end.to_bytes(3, 'little') + finish.to_bytes(3, 'little'))
+            return body + bytes((crc8(body),))
+        first = mark(1, 5730)
+        self.port.rx.extend(first[:-1] + bytes((first[-1] ^ 1,)) + first + first)
+        self.tick(1.20, 'R', 32, 8)
+        self.assertEqual(self.car.timing.exits, {1: 5730})
+        last = mark(2, 14315, 16290)
+        self.port.rx.extend(last[:7])
+        self.tick(1.28, mm=9)
+        self.assertEqual(self.car.completed, 0)
+        self.port.rx.extend(last[7:])
+        self.tick(1.35, 'D', 1, 10)
+        self.assertIn('DONE N1 16.29s', self.ctrl.status())
+        self.assertEqual(self.car.timing.exits, {1: 5730, 2: 14315})
+        self.ctrl.request_action('Q1')
+        self.tick(1.40)
+        self.assertFalse(self.car.timing.exits)
+
+    def test_plan_c_nonuniform_anchors(self):
+        run = RunTiming((6100, 14000, 16000))
+        self.assertEqual(run.predict_finish_ms(1), 16000)
+        run.record(1, 6710, 0)
+        self.assertEqual(run.predict_finish_ms(1), 17600)
+        self.assertFalse(run.record(1, 7000, 0))
+        run.record(2, 14700, 0)
+        self.assertEqual(run.predict_finish_ms(1), 16800)
+        self.assertIsNone(run.predict_finish_ms(2))
+        run.record(2, 14700, 16620)
+        self.assertEqual(run.predict_finish_ms(1), 16620)
+        self.assertIsNone(RunTiming().predict_finish_ms(1))
+
+    def test_old_four_turn_progress_rejected(self):
+        self.ctrl.request_action('Q4')
+        self.tick(1.)
+        self.tick(1.05, 'A', 1, 5)
+        self.tick(1.1, 'R', 35, 3)
+        self.assertIn('BAD COURSE', self.ctrl.status())
+        self.assertTrue(self.ops().endswith('S'))
 
     def test_lost_and_uart_timeout(self):
         self.ctrl.request_action('Q4')

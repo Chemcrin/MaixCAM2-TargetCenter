@@ -226,6 +226,7 @@ class Config:
     CHASSIS_ENABLE = True        # 只接云台调试时关闭，选题模式下使用
     CHASSIS_DEV = "/dev/ttyS2"
     CHASSIS_PINS = {"B0": "UART2_TX", "B1": "UART2_RX"}
+    CHASSIS_TIMING_MS = None    # 单圈预跑实测 (首次出弯, 第二次出弯, 停车)，均从起跑累计
     CHASSIS_Q1_LAPS = 0         # 0 沿用底盘 K2 的 N，或固定为 1..5
     CHASSIS_WAIT_S = 5.0        # Q4/Q5 等待固定参考点进入 20 mm 的总时限
     CHASSIS_LOST_S = 0.50       # 行驶中连续缺少有效测量则停车
