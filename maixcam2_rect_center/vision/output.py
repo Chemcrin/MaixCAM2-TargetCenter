@@ -334,9 +334,7 @@ class TouchButtons:
             ink = (255, 255, 255)
             if self.task_menu:
                 selected = (status or '').startswith(name+' ')
-                if name == 'Q1':
-                    color, ink = (44, 42, 40), (141, 141, 141)
-                elif name != 'stop':
+                if name != 'stop':
                     color = (90, 123, 26) if selected or active else (90, 61, 34)
             font = .68 if self.task_menu else .48
             cv2.rectangle(canvas, (x, y), (x+w, y+h), color, -1)

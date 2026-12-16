@@ -24,6 +24,7 @@ CHECKS = (
     ['tools/test_smoke.py'],
     ['tools/test_zdt_bus.py'],
     ['tools/test_gimbal_actions.py'],
+    ['tools/test_chassis.py'],
     ['tools/test_display.py'],
 )
 

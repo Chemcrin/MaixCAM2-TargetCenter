@@ -10,16 +10,17 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-15 16:22:20
-    config.py                    sha1=a5a32365938e
+生成时间：2026-12-16 15:12:26
+    config.py                    sha1=3b3cf8ad4089
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=ad5330a26c92
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=715f84982115
+    vision/chassis.py            sha1=89a93ba255a7
     vision/heading.py            sha1=87890bd9a624
-    vision/logic.py              sha1=de96efd26770
+    vision/logic.py              sha1=b502d9cc5271
     vision/maixvision_stream.py  sha1=c30d784f26a0
-    vision/output.py             sha1=a935e6253f1f
+    vision/output.py             sha1=b9be0cb2bcc4
     vision/poll.py               sha1=992056fd530e
     vision/zdt.py                sha1=55cea35d0ef1
 """
@@ -27,7 +28,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': 'a5a32365938e95d7366bba7098dabfde426a5d29', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': '715f84982115e6ccd70b1ecfb511d4472b9df2c9', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': 'a935e6253f1f3cd467926d49a69ff319f0b84d03', 'vision/logic.py': 'de96efd26770c547f52409946b80ec40b1231c1f', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': '3b3cf8ad40890593f673e4ad55c46069719f74a4', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': '715f84982115e6ccd70b1ecfb511d4472b9df2c9', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/chassis.py': '89a93ba255a71c2e8e44b98f4ab9002babfd9c64', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': 'b9be0cb2bcc4bb861d890e4a4eaee0f5bc9f1a58', 'vision/logic.py': 'b502d9cc5271e31df7431065982fcf9e607f29ef', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -260,6 +261,13 @@ class Config:
     ENABLE_TOUCH_BUTTONS = True
     TASK_MENU = True             # 主应用上电只预览，Q2~Q5 从按下时刻开始计时
     TASK_SEARCH_S = 3.0
+    TASK_SEARCH_LIMITS = {"Q2": 2.0, "Q3": 4.0}
+    CHASSIS_ENABLE = True        # 只接云台调试时关闭，选题模式下使用
+    CHASSIS_DEV = "/dev/ttyS2"
+    CHASSIS_PINS = {"B0": "UART2_TX", "B1": "UART2_RX"}
+    CHASSIS_Q1_LAPS = 0         # 0 沿用底盘 K2 的 N，或固定为 1..5
+    CHASSIS_WAIT_S = 5.0        # Q4/Q5 等待固定参考点进入 20 mm 的总时限
+    CHASSIS_LOST_S = 0.50       # 行驶中连续缺少有效测量则停车
     TASK_SCAN_ACC = 135           # 直驱时按驱动器模型，90° 约 0.60s
     TASK_SETTLE_S = 0.08         # 选题扫描换段等待，手动自检仍用 MANUAL_SETTLE_S
     AUTO_TRACK_ON_BOOT = True     # TASK_MENU=False 时才允许上电直接搜索/追踪
@@ -1222,6 +1230,157 @@ def _child(inherited_fd, width, height, host, port, stream_width, quality, retry
         delay = min(retry_max, max(.05, delay*2))
 '''
 
+# ===== vision.chassis  (vision/chassis.py) =====
+_MOD_SRC['vision.chassis'] = r'''
+"""MaixCAM2 U2 ↔ MSPM0 UART1. Only the vision worker owns this port."""
+import os
+
+
+def crc8(data):
+    crc = 0
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = ((crc << 1) ^ (7 if crc & 128 else 0)) & 255
+    return crc
+
+
+def frame(session, op, arg=0):
+    body = bytes((0xA5, session & 255, session >> 8, ord(op), arg))
+    return body + bytes((crc8(body),))
+
+
+class Chassis:
+    def __init__(self, cfg, port):
+        self.cfg, self.port = cfg, port
+        self.session = int.from_bytes(os.urandom(2), 'little')
+        self.rx = bytearray()
+        self.task = self.phase = self.message = ''
+        self.laps = self.corners = 0
+        if port is None:
+            self.message = 'CAR UART ERR'
+
+    @classmethod
+    def open(cls, cfg):
+        from maix import pinmap, uart
+        if cfg.CHASSIS_DEV in (cfg.YAW_DEV, cfg.PITCH_DEV):
+            raise ValueError('chassis UART overlaps gimbal')
+        for pin, func in cfg.CHASSIS_PINS.items():
+            result = pinmap.set_pin_function(pin, func)
+            if getattr(result, 'value', result) not in (0, None):
+                raise IOError('pinmap %s %s: %s' % (pin, func, result))
+        port = uart.UART(cfg.CHASSIS_DEV, 115200)
+        print('[car] %s 115200 8N1' % cfg.CHASSIS_DEV)
+        return cls(cfg, port)
+
+    def _send(self, op, arg=0):
+        if self.port is None:
+            raise IOError('U2 unavailable')
+        data = frame(self.session, op, arg)
+        n = self.port.write(data)
+        if n is not None and n != len(data):
+            raise IOError('short write: %s' % n)
+
+    def stop(self, reason=''):
+        name = self.task
+        self.task = self.phase = ''
+        try:
+            self._send('S')
+        except Exception as exc:
+            print('[car] stop failed: %s' % exc)
+            reason = 'UART ERR'
+        self.message = ('%s %s' % (name, reason)).strip() if reason else ''
+        if self.message:
+            print('[car] ' + self.message)
+
+    def close(self):
+        self.stop()
+        if self.port is not None:
+            self.port.close()
+
+    def select(self, task, now, pressed_at=None):
+        self.session = self.session % 65535 + 1
+        self.rx.clear()
+        self.task, self.phase, self.message = task, 'PREP', ''
+        self.laps = self.corners = 0
+        self.started = now if pressed_at is None else pressed_at
+        self.sent = self.received = now
+        self.last_valid = None
+        try:
+            self._send('P', int(task[1]))
+        except Exception as exc:
+            print('[car] prepare failed: %s' % exc)
+            self.stop('UART ERR')
+
+    def _responses(self):
+        n = self.port.available(0)
+        if n < 0:
+            raise IOError('UART read failed')
+        if n > 0:
+            self.rx.extend(self.port.read(min(128, n), timeout=0) or b'')
+        while len(self.rx) >= 6:
+            if self.rx[0] != 0xA5 or crc8(self.rx[:5]) != self.rx[5]:
+                del self.rx[0]
+                continue
+            packet = self.rx[:6]
+            del self.rx[:6]
+            if packet[1] | (packet[2] << 8) == self.session:
+                yield chr(packet[3]), packet[4]
+
+    def poll(self, now, result, found):
+        """Return a terminal reason. A heartbeat can never initiate motion."""
+        try:
+            return self._poll(now, result, found)
+        except Exception as exc:
+            print('[car] UART error: %s' % exc)
+            return 'UART ERR'
+
+    def _poll(self, now, result, found):
+        if now - self.received >= .5:
+            return 'NO ACK'
+        for op, value in self._responses():
+            if op == 'F':
+                return 'FAULT %d' % value
+            if op == 'B':
+                return 'NOT READY'
+            if op == 'D':
+                return 'DONE N%d %.1fs' % (value, now - self.started)
+            if op == 'A' and self.phase in ('PREP', 'WAIT'):
+                self.phase, self.laps = 'WAIT', value
+            elif op == 'R' and self.phase in ('START', 'RUN'):
+                self.phase, self.laps, self.corners = 'RUN', value >> 5, value & 31
+            else:
+                return 'STOPPED'
+            self.received = now
+
+        moving = self.task in ('Q4', 'Q5')
+        valid = (moving and found and result and result.get('aim_valid')
+                 and result.get('valid') and not result.get('hold')
+                 and result['captured_at'] >= self.started)
+        if valid:
+            self.last_valid = result['captured_at']
+        if moving and self.phase in ('START', 'RUN'):
+            if now - self.last_valid >= self.cfg.CHASSIS_LOST_S:
+                return 'LOST'
+        if moving and self.phase in ('PREP', 'WAIT') and now - self.started >= self.cfg.CHASSIS_WAIT_S:
+            return 'ALIGN TIMEOUT'
+        aligned = valid and result.get('ref_mm') is not None and result['ref_mm'] <= 20
+        if self.phase == 'WAIT' and (self.task == 'Q1' or aligned):
+            self._send('G', self.cfg.CHASSIS_Q1_LAPS if self.task == 'Q1' else 0)
+            self.phase, self.sent = 'START', now
+        elif now - self.sent >= .10:
+            self._send('H')
+            self.sent = now
+        return None
+
+    def status(self):
+        if self.phase == 'RUN':
+            return '%s RUN N%d C%d/%d' % (self.task, self.laps, self.corners, 4*self.laps)
+        if self.phase == 'WAIT' and self.task in ('Q4', 'Q5'):
+            return self.task + ' ALIGN'
+        return self.task + ' ' + self.phase
+'''
+
 # ===== vision.zdt  (vision/zdt.py) =====
 _MOD_SRC['vision.zdt'] = r'''
 """张大头（ZDT）Emm_V5.0 闭环步进驱动器 —— 设备驱动层。
@@ -2059,9 +2218,7 @@ class TouchButtons:
             ink = (255, 255, 255)
             if self.task_menu:
                 selected = (status or '').startswith(name+' ')
-                if name == 'Q1':
-                    color, ink = (44, 42, 40), (141, 141, 141)
-                elif name != 'stop':
+                if name != 'stop':
                     color = (90, 123, 26) if selected or active else (90, 61, 34)
             font = .68 if self.task_menu else .48
             cv2.rectangle(canvas, (x, y), (x+w, y+h), color, -1)
@@ -2682,13 +2839,14 @@ import numpy as np
 from .algo import (deviation, edge_lengths, order_quad, profile_samples,
                    project_points, quad_diagonal_center, rect_quad,
                    refine_sample_points, sample_points, valid_quad)
+from .chassis import Chassis
 from .heading import CameraIMU, HeadingReference
 from .output import (Preview, TouchButtons, aligned_frame, apply_commands, display_result,
                     draw_preview, perf_line, stop_motion)
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.9.1-2026-12-15"
+BUILD_ID = "2.10.0-2026-12-16"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -3833,7 +3991,7 @@ class VisionControl:
     """
 
     def __init__(self, cfg, link=None, aim=None, clock=None, calibrate=None, imu=None,
-                 task_menu=False):
+                 task_menu=False, chassis=None):
         self.cfg, self.link, self.aim = cfg, link, aim
         self._clock = clock if clock is not None else time
         self.detector = RectangleCenterDetector(cfg)
@@ -3852,6 +4010,7 @@ class VisionControl:
         self._action_index = 0
         self._action_ready_at = 0.0
         self.task_menu = task_menu
+        self.chassis = chassis
         self.task = None
         self.task_started = None
         self.task_found_s = None
@@ -4023,8 +4182,8 @@ class VisionControl:
         """May be called from the camera/touch thread; UART work stays in this worker."""
         if name not in ('search', 'self_test', 'stop', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5'):
             raise ValueError('unknown gimbal action: ' + str(name))
-        if name == 'Q1':
-            return  # 保留给小车，不打断当前项目
+        if name == 'Q1' and self.chassis is None:
+            return
         stamp = self._clock.perf_counter() if pressed_at is None else pressed_at
         with self._action_lock:
             if self._requested_action is None or self._requested_action[0] != 'stop':
@@ -4101,9 +4260,12 @@ class VisionControl:
         self.aim.update({'aim_valid': False}, now=now)
         print('[gimbal] %s started, angle=%.1f deg' % (name, angle))
 
+    def _search_limit(self):
+        return getattr(self.cfg, 'TASK_SEARCH_LIMITS', {}).get(self.task, self.cfg.TASK_SEARCH_S)
+
     def _advance_action(self, result, now):
         if self.task:
-            if now - self.task_started >= self.cfg.TASK_SEARCH_S:
+            if now - self.task_started >= self._search_limit():
                 self._end_search('TIMEOUT', now)
                 return
             if result is not None and result['captured_at'] < self.task_started:
@@ -4131,7 +4293,7 @@ class VisionControl:
             return
         if self._action_index >= len(self._action_steps):
             if self.task:
-                return  # 扫完仍在原点观察，直至 3 秒到期
+                return  # 扫完仍在原点观察，直至本题搜索时限到期
             print('[gimbal] %s complete' % self._action)
             self._manual_hold = self._action != 'search'
             self._action = None
@@ -4202,16 +4364,24 @@ class VisionControl:
     def status(self):
         if self.aim is not None and self.aim.state == 'FAULT':
             return 'FAULT'
+        if self.chassis is not None:
+            car = self.chassis
+            if car.message:
+                return car.message
+            if car.task == 'Q1' or (car.task in ('Q4', 'Q5') and self.task_found_s is not None):
+                return car.status() + (' ' + self.aim.state if car.task != 'Q1' else '')
         if not self._calib_done:
             return 'CALIB'
         if self.task:
             if self.task_end:
                 return '%s %s' % (self.task, self.task_end)
             if self.task_found_s is None:
-                left = max(0., self.cfg.TASK_SEARCH_S - (self._clock.perf_counter()-self.task_started))
+                left = max(0., self._search_limit() - (self._clock.perf_counter()-self.task_started))
                 return '%s SEARCH %.1fs' % (self.task, left)
             return '%s FOUND %.2fs  %s' % (self.task, self.task_found_s, self.aim.state)
         if self.task_menu and self._manual_hold:
+            if self.chassis is not None:
+                return 'SELECT  Q1 - Q5' if self.aim else 'SELECT  Q1'
             return 'SELECT  Q2 - Q5' if self.aim else 'VISION ONLY'
         return self._action.upper() if self._action else (self.aim.state if self.aim else 'vision')
 
@@ -4223,13 +4393,45 @@ class VisionControl:
         self.commands = {'yaw': None, 'pitch': None}
         if new_measurement:
             self.control_source = 'vision'
+        requested, pressed_at = self._take_action()
+        car = self.chassis
+        if car is not None:
+            if requested == 'stop':
+                car.stop()
+            elif requested and requested.startswith('Q'):
+                if requested == 'Q1' and not self._manual_hold and self.aim is not None:
+                    self._start_request('stop', pressed_at, now)
+                if self.aim is not None and self.aim.state == FAULT:
+                    car.stop('FAULT')
+                    return
+                car.select(requested, now, pressed_at)
+                if not car.task:
+                    if self.aim is not None:
+                        self._start_request('stop', now, now)
+                    return
+                if requested == 'Q1':
+                    requested = None
+        self._gimbal_control(result, now, new_measurement, requested, pressed_at)
+        if car is None or not car.task:
+            return
+        if car.task != 'Q1' and (not self.aim or self.aim.state == FAULT or self.task_end):
+            car.stop(self.task_end or 'NO GIMBAL')
+            return
+        reason = car.poll(now, result if new_measurement else None, self.task_found_s is not None)
+        if reason:
+            tracking = car.task != 'Q1'
+            car.stop(reason)
+            if tracking:
+                self._start_request('stop', now, now)
+                self.commands = {'yaw': None, 'pitch': None}
+
+    def _gimbal_control(self, result, now, new_measurement, requested, pressed_at):
         link, aim = self.link, self.aim
         if link is None or aim is None:
             return
         # FAULT before poll: even E2 re-enable is forbidden once motion is faulted.
         if aim.state == 'FAULT':
             return
-        requested, pressed_at = self._take_action()
         if self.task_menu and requested == 'stop':
             self._start_request('stop', pressed_at, now)
             return
@@ -4409,6 +4611,7 @@ def _release(state):
     worker = state.get('worker')
     close(worker)
     if worker is None or worker.thread is None or not worker.thread.is_alive():
+        close(state.get('chassis'))
         link = state.get('link')
         if link is not None:
             # 退出停机也走执行层入口：`stop_motion` 内部已捕获异常并回报 False。
@@ -4450,8 +4653,15 @@ def run():
             except Exception as exc:
                 print('[touch] unavailable: %s' % exc)
         state['imu'] = CameraIMU.open(cfg, clock) if cfg.ENABLE_GIMBAL else None
+        if cfg.TASK_MENU and cfg.CHASSIS_ENABLE:
+            try:
+                state['chassis'] = Chassis.open(cfg)
+            except Exception as exc:
+                print('[car] unavailable: %s' % exc)
+                state['chassis'] = Chassis(cfg, None)
         controller = state['controller'] = VisionControl(cfg, state['link'], state['aim'],
-                                                        clock=clock, imu=state['imu'], task_menu=cfg.TASK_MENU)
+                                                        clock=clock, imu=state['imu'], task_menu=cfg.TASK_MENU,
+                                                        chassis=state.get('chassis'))
         worker = state['worker'] = LatestFrameWorker(controller.process, controller.idle,
                                                     cfg.VISION_ASYNC, clock=clock)
         print('[rect-center] %s search_width=%d tape=%.0fmm edge=%d refine=%d track_radius=%d '
@@ -4909,9 +5119,9 @@ if __name__ == "__main__":
         print("MaixPy SDK unavailable. PC: python -B tools/check_app.py")
 '''
 
-_MOD_ORDER = ('config', 'vision.poll', 'vision.heading', 'vision.algo', 'vision.maixvision_stream', 'vision.zdt', 'vision.output', 'vision.logic', 'vision', 'target_api')
+_MOD_ORDER = ('config', 'vision.poll', 'vision.heading', 'vision.algo', 'vision.maixvision_stream', 'vision.chassis', 'vision.zdt', 'vision.output', 'vision.logic', 'vision', 'target_api')
 
-_REL_OF = {'config': 'config.py', 'vision.poll': 'vision/poll.py', 'vision.heading': 'vision/heading.py', 'vision.algo': 'vision/algo.py', 'vision.maixvision_stream': 'vision/maixvision_stream.py', 'vision.zdt': 'vision/zdt.py', 'vision.output': 'vision/output.py', 'vision.logic': 'vision/logic.py', 'vision': 'vision/__init__.py', 'target_api': 'target_api.py'}
+_REL_OF = {'config': 'config.py', 'vision.poll': 'vision/poll.py', 'vision.heading': 'vision/heading.py', 'vision.algo': 'vision/algo.py', 'vision.maixvision_stream': 'vision/maixvision_stream.py', 'vision.chassis': 'vision/chassis.py', 'vision.zdt': 'vision/zdt.py', 'vision.output': 'vision/output.py', 'vision.logic': 'vision/logic.py', 'vision': 'vision/__init__.py', 'target_api': 'target_api.py'}
 
 _pkg = _types.ModuleType("vision")          # 造出虚拟包 vision
 _pkg.__path__ = []

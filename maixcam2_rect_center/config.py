@@ -222,6 +222,13 @@ class Config:
     ENABLE_TOUCH_BUTTONS = True
     TASK_MENU = True             # 主应用上电只预览，Q2~Q5 从按下时刻开始计时
     TASK_SEARCH_S = 3.0
+    TASK_SEARCH_LIMITS = {"Q2": 2.0, "Q3": 4.0}
+    CHASSIS_ENABLE = True        # 只接云台调试时关闭，选题模式下使用
+    CHASSIS_DEV = "/dev/ttyS2"
+    CHASSIS_PINS = {"B0": "UART2_TX", "B1": "UART2_RX"}
+    CHASSIS_Q1_LAPS = 0         # 0 沿用底盘 K2 的 N，或固定为 1..5
+    CHASSIS_WAIT_S = 5.0        # Q4/Q5 等待固定参考点进入 20 mm 的总时限
+    CHASSIS_LOST_S = 0.50       # 行驶中连续缺少有效测量则停车
     TASK_SCAN_ACC = 135           # 直驱时按驱动器模型，90° 约 0.60s
     TASK_SETTLE_S = 0.08         # 选题扫描换段等待，手动自检仍用 MANUAL_SETTLE_S
     AUTO_TRACK_ON_BOOT = True     # TASK_MENU=False 时才允许上电直接搜索/追踪

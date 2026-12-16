@@ -246,7 +246,7 @@ class TaskTest(unittest.TestCase):
         self.assertNotIn('ref_peak_mm', measure(1.6, 30))
 
     def test_timeout_from_press_and_retry(self):
-        self.control.request_action('Q2')
+        self.control.request_action('Q5')
         for i in range(1,75):
             self.frame(1+i*.04)
         self.assertEqual([c[2] for c in self.link.calls if c[0]=='move'],

@@ -33,13 +33,14 @@ import numpy as np
 from .algo import (deviation, edge_lengths, order_quad, profile_samples,
                    project_points, quad_diagonal_center, rect_quad,
                    refine_sample_points, sample_points, valid_quad)
+from .chassis import Chassis
 from .heading import CameraIMU, HeadingReference
 from .output import (Preview, TouchButtons, aligned_frame, apply_commands, display_result,
                     draw_preview, perf_line, stop_motion)
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.9.1-2026-12-15"
+BUILD_ID = "2.10.0-2026-12-16"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -1184,7 +1185,7 @@ class VisionControl:
     """
 
     def __init__(self, cfg, link=None, aim=None, clock=None, calibrate=None, imu=None,
-                 task_menu=False):
+                 task_menu=False, chassis=None):
         self.cfg, self.link, self.aim = cfg, link, aim
         self._clock = clock if clock is not None else time
         self.detector = RectangleCenterDetector(cfg)
@@ -1203,6 +1204,7 @@ class VisionControl:
         self._action_index = 0
         self._action_ready_at = 0.0
         self.task_menu = task_menu
+        self.chassis = chassis
         self.task = None
         self.task_started = None
         self.task_found_s = None
@@ -1374,8 +1376,8 @@ class VisionControl:
         """May be called from the camera/touch thread; UART work stays in this worker."""
         if name not in ('search', 'self_test', 'stop', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5'):
             raise ValueError('unknown gimbal action: ' + str(name))
-        if name == 'Q1':
-            return  # 保留给小车，不打断当前项目
+        if name == 'Q1' and self.chassis is None:
+            return
         stamp = self._clock.perf_counter() if pressed_at is None else pressed_at
         with self._action_lock:
             if self._requested_action is None or self._requested_action[0] != 'stop':
@@ -1452,9 +1454,12 @@ class VisionControl:
         self.aim.update({'aim_valid': False}, now=now)
         print('[gimbal] %s started, angle=%.1f deg' % (name, angle))
 
+    def _search_limit(self):
+        return getattr(self.cfg, 'TASK_SEARCH_LIMITS', {}).get(self.task, self.cfg.TASK_SEARCH_S)
+
     def _advance_action(self, result, now):
         if self.task:
-            if now - self.task_started >= self.cfg.TASK_SEARCH_S:
+            if now - self.task_started >= self._search_limit():
                 self._end_search('TIMEOUT', now)
                 return
             if result is not None and result['captured_at'] < self.task_started:
@@ -1482,7 +1487,7 @@ class VisionControl:
             return
         if self._action_index >= len(self._action_steps):
             if self.task:
-                return  # 扫完仍在原点观察，直至 3 秒到期
+                return  # 扫完仍在原点观察，直至本题搜索时限到期
             print('[gimbal] %s complete' % self._action)
             self._manual_hold = self._action != 'search'
             self._action = None
@@ -1553,16 +1558,24 @@ class VisionControl:
     def status(self):
         if self.aim is not None and self.aim.state == 'FAULT':
             return 'FAULT'
+        if self.chassis is not None:
+            car = self.chassis
+            if car.message:
+                return car.message
+            if car.task == 'Q1' or (car.task in ('Q4', 'Q5') and self.task_found_s is not None):
+                return car.status() + (' ' + self.aim.state if car.task != 'Q1' else '')
         if not self._calib_done:
             return 'CALIB'
         if self.task:
             if self.task_end:
                 return '%s %s' % (self.task, self.task_end)
             if self.task_found_s is None:
-                left = max(0., self.cfg.TASK_SEARCH_S - (self._clock.perf_counter()-self.task_started))
+                left = max(0., self._search_limit() - (self._clock.perf_counter()-self.task_started))
                 return '%s SEARCH %.1fs' % (self.task, left)
             return '%s FOUND %.2fs  %s' % (self.task, self.task_found_s, self.aim.state)
         if self.task_menu and self._manual_hold:
+            if self.chassis is not None:
+                return 'SELECT  Q1 - Q5' if self.aim else 'SELECT  Q1'
             return 'SELECT  Q2 - Q5' if self.aim else 'VISION ONLY'
         return self._action.upper() if self._action else (self.aim.state if self.aim else 'vision')
 
@@ -1574,13 +1587,45 @@ class VisionControl:
         self.commands = {'yaw': None, 'pitch': None}
         if new_measurement:
             self.control_source = 'vision'
+        requested, pressed_at = self._take_action()
+        car = self.chassis
+        if car is not None:
+            if requested == 'stop':
+                car.stop()
+            elif requested and requested.startswith('Q'):
+                if requested == 'Q1' and not self._manual_hold and self.aim is not None:
+                    self._start_request('stop', pressed_at, now)
+                if self.aim is not None and self.aim.state == FAULT:
+                    car.stop('FAULT')
+                    return
+                car.select(requested, now, pressed_at)
+                if not car.task:
+                    if self.aim is not None:
+                        self._start_request('stop', now, now)
+                    return
+                if requested == 'Q1':
+                    requested = None
+        self._gimbal_control(result, now, new_measurement, requested, pressed_at)
+        if car is None or not car.task:
+            return
+        if car.task != 'Q1' and (not self.aim or self.aim.state == FAULT or self.task_end):
+            car.stop(self.task_end or 'NO GIMBAL')
+            return
+        reason = car.poll(now, result if new_measurement else None, self.task_found_s is not None)
+        if reason:
+            tracking = car.task != 'Q1'
+            car.stop(reason)
+            if tracking:
+                self._start_request('stop', now, now)
+                self.commands = {'yaw': None, 'pitch': None}
+
+    def _gimbal_control(self, result, now, new_measurement, requested, pressed_at):
         link, aim = self.link, self.aim
         if link is None or aim is None:
             return
         # FAULT before poll: even E2 re-enable is forbidden once motion is faulted.
         if aim.state == 'FAULT':
             return
-        requested, pressed_at = self._take_action()
         if self.task_menu and requested == 'stop':
             self._start_request('stop', pressed_at, now)
             return
@@ -1760,6 +1805,7 @@ def _release(state):
     worker = state.get('worker')
     close(worker)
     if worker is None or worker.thread is None or not worker.thread.is_alive():
+        close(state.get('chassis'))
         link = state.get('link')
         if link is not None:
             # 退出停机也走执行层入口：`stop_motion` 内部已捕获异常并回报 False。
@@ -1801,8 +1847,15 @@ def run():
             except Exception as exc:
                 print('[touch] unavailable: %s' % exc)
         state['imu'] = CameraIMU.open(cfg, clock) if cfg.ENABLE_GIMBAL else None
+        if cfg.TASK_MENU and cfg.CHASSIS_ENABLE:
+            try:
+                state['chassis'] = Chassis.open(cfg)
+            except Exception as exc:
+                print('[car] unavailable: %s' % exc)
+                state['chassis'] = Chassis(cfg, None)
         controller = state['controller'] = VisionControl(cfg, state['link'], state['aim'],
-                                                        clock=clock, imu=state['imu'], task_menu=cfg.TASK_MENU)
+                                                        clock=clock, imu=state['imu'], task_menu=cfg.TASK_MENU,
+                                                        chassis=state.get('chassis'))
         worker = state['worker'] = LatestFrameWorker(controller.process, controller.idle,
                                                     cfg.VISION_ASYNC, clock=clock)
         print('[rect-center] %s search_width=%d tape=%.0fmm edge=%d refine=%d track_radius=%d '
