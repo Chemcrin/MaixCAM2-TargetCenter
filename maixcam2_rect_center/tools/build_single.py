@@ -54,6 +54,7 @@ MODULES = (
     ('vision.heading', 'vision/heading.py'),
     ('vision.algo', 'vision/algo.py'),
     ('vision.maixvision_stream', 'vision/maixvision_stream.py'),
+    ('vision.circle', 'vision/circle.py'),
     ('vision.chassis', 'vision/chassis.py'),
     ('vision.zdt', 'vision/zdt.py'),
     ('vision.output', 'vision/output.py'),

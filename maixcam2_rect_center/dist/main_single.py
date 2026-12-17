@@ -10,17 +10,18 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 用途：在 MaixVision 里点「运行当前文件」即可运行（不必用「运行项目」）。
       行为与模块化工程完全一致，输出也就完全一致。
 
-生成时间：2026-12-16 21:01:10
-    config.py                    sha1=bace19cf06bb
+生成时间：2026-12-17 21:08:36
+    config.py                    sha1=6a863a57eed5
     main.py                      sha1=c68e3bb2cf72
     target_api.py                sha1=ad5330a26c92
     vision/__init__.py           sha1=01904dd699d3
     vision/algo.py               sha1=715f84982115
-    vision/chassis.py            sha1=b87150215422
+    vision/chassis.py            sha1=e178113f6a40
+    vision/circle.py             sha1=19b2e43157d2
     vision/heading.py            sha1=87890bd9a624
-    vision/logic.py              sha1=f9b356c42159
+    vision/logic.py              sha1=03412f67322b
     vision/maixvision_stream.py  sha1=c30d784f26a0
-    vision/output.py             sha1=b9be0cb2bcc4
+    vision/output.py             sha1=385dff9e85e1
     vision/poll.py               sha1=992056fd530e
     vision/zdt.py                sha1=55cea35d0ef1
 """
@@ -28,7 +29,7 @@ main_single.py · 25E 靶心识别（轨道 B）—— 单文件自包含版
 import sys as _sys
 import types as _types
 
-_SRC_SHA1 = {'config.py': 'bace19cf06bbee38a03c51c1b9e760d40c7b04b4', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': '715f84982115e6ccd70b1ecfb511d4472b9df2c9', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/chassis.py': 'b871502154229be460d6a77b521dea829c87ba06', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': 'b9be0cb2bcc4bb861d890e4a4eaee0f5bc9f1a58', 'vision/logic.py': 'f9b356c42159da734590d2b08b94081f91fef258', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
+_SRC_SHA1 = {'config.py': '6a863a57eed5888cc35c2ffab29786677548f8d0', 'vision/poll.py': '992056fd530ecec7480c50b887eb69b6b1716aec', 'vision/heading.py': '87890bd9a624536a71bfeca3c4c10365921e6131', 'vision/algo.py': '715f84982115e6ccd70b1ecfb511d4472b9df2c9', 'vision/maixvision_stream.py': 'c30d784f26a0da91756e9a63f71ba795fdda7a8d', 'vision/circle.py': '19b2e43157d2b2785ec1e2f159c29e784b2c4db0', 'vision/chassis.py': 'e178113f6a40a31e9cd0397e469028035c716590', 'vision/zdt.py': '55cea35d0ef112b49362099d2f14455226bac894', 'vision/output.py': '385dff9e85e1d8735e7e6c27dd22749048e71bfd', 'vision/logic.py': '03412f67322b35b2df3a4fdeaf909153dd476c27', 'vision/__init__.py': '01904dd699d3c76bbd3d776a3b3a967cdbf01103', 'target_api.py': 'ad5330a26c9230ff2597860fb132a1bd1b66117d', 'main.py': 'c68e3bb2cf7254779363683353cbe8e58ee15a96'}
 
 # --------------------------------------------------------------------------
 # ① 各模块源码原样嵌入，运行时装进 sys.modules（保持原 import 语义）
@@ -259,13 +260,20 @@ class Config:
     MANUAL_ACC = 80               # 恢复 1.10 已知可用值
     MANUAL_SETTLE_S = 0.25
     ENABLE_TOUCH_BUTTONS = True
-    TASK_MENU = True             # 主应用上电只预览，Q2~Q5 从按下时刻开始计时
+    TASK_MENU = True             # 主应用上电只预览，Q2~Q6 从按下时刻开始计时
     TASK_SEARCH_S = 3.0
     TASK_SEARCH_LIMITS = {"Q2": 2.0, "Q3": 4.0}
     CHASSIS_ENABLE = True        # 只接云台调试时关闭，选题模式下使用
     CHASSIS_DEV = "/dev/ttyS2"
     CHASSIS_PINS = {"B0": "UART2_TX", "B1": "UART2_RX"}
     CHASSIS_TIMING_MS = None    # 单圈预跑实测 (首次出弯, 第二次出弯, 停车)，均从起跑累计
+    CIRCLE_TIME_S = 16.0        # Q6 无预跑基准时的试跑圈时，亦用于静止调试
+    CIRCLE_RADIUS_MM = 60.0     # 靶纸第三环
+    CIRCLE_ALIGN_MM = 10.0      # 与起点的平面距离，而非到圆的距离
+    CIRCLE_ALIGN_FRAMES = 3     # 连续新鲜帧
+    CIRCLE_FINISH_LEAD_S = 0.20  # 联动车上预留首个 R 回报及云台收尾时间，需实测
+    CIRCLE_RAMP_S = 0.4         # 校时调速过渡
+    CIRCLE_RATE_LIMIT = 0.35    # 角速度相对初始值最大偏离比例
     CHASSIS_Q1_LAPS = 0         # 0 沿用底盘 K2 的 N，或固定为 1..5
     CHASSIS_WAIT_S = 5.0        # Q4/Q5 等待固定参考点进入 20 mm 的总时限
     CHASSIS_LOST_S = 0.50       # 行驶中连续缺少有效测量则停车
@@ -1231,6 +1239,160 @@ def _child(inherited_fd, width, height, host, port, stream_width, quality, retry
         delay = min(retry_max, max(.05, delay*2))
 '''
 
+# ===== vision.circle  (vision/circle.py) =====
+_MOD_SRC['vision.circle'] = r'''
+"""Q6 纸面坐标、单圈轨迹和双弯校时。无串口、无显示依赖。"""
+import math
+
+
+def paper_offset(frame):
+    """逆投影参考点，返回相对靶心的有符号毫米坐标。"""
+    matrix = frame.get('rect_to_image')
+    dims = frame.get('plane_size_mm')
+    if matrix is None or dims is None or 'laser_u' not in frame or 'laser_v' not in frame:
+        return None
+    u, v = frame['laser_u'], frame['laser_v']
+    (a, b, c), (d, e, f), (g, h, i) = matrix.tolist()
+    a, b, c = a-u*g, b-u*h, u*i-c
+    d, e, f = d-v*g, e-v*h, v*i-f
+    det = a*e - b*d
+    if abs(det) < 1e-9:
+        return None
+    x, y = (c*e-b*f)/det-dims[0]/2, (a*f-c*d)/det-dims[1]/2
+    if math.isfinite(x) and math.isfinite(y):
+        return x, y
+
+
+class Circle:
+    """顺时针单圈，首次 RUN 前固定在起点，结束后不回绕。"""
+
+    def __init__(self, cfg, baseline_ms=None, lead=0.):
+        self.cfg = cfg
+        self.radius = cfg.CIRCLE_RADIUS_MM
+        self.period = baseline_ms/1000. if baseline_ms else cfg.CIRCLE_TIME_S
+        if not (0 <= lead < self.period and math.isfinite(self.period)
+                and 0 < cfg.CIRCLE_ALIGN_MM < self.radius < cfg.TARGET_SHORT_MM/2
+                and 0 < cfg.CIRCLE_RATE_LIMIT < 1 and cfg.CIRCLE_RAMP_S > 0
+                and cfg.CIRCLE_ALIGN_FRAMES >= 1):
+            raise ValueError('invalid Q6 timing or geometry')
+        self.lead = lead
+        self.nominal = 360. / (self.period-lead)
+        self.start = None
+        self.anchor = self.phase = self.ramp = 0.
+        self.rate = self.goal = self.nominal
+        self.index = self.aligned = 0
+        self.axis = (1., 0.)
+        self.width = None
+        self.last_valid = self.previous = self.measured = None
+
+    def begin(self, now):
+        if self.start is None:
+            self.start = self.anchor = self.last_valid = now
+            print('[circle] start period=%.3fs' % self.period)
+
+    def sample(self, now):
+        if self.start is None:
+            return 0., 0.
+        elapsed = max(0., now-self.anchor)
+        # 对线性变速段积分。漏帧不拖慢画圆，切换预测不改变当前相位。
+        t = min(elapsed, self.ramp)
+        speed = self.rate + (self.goal-self.rate)*t/self.ramp if self.ramp else self.goal
+        angle = self.phase + (self.rate+speed)*t*.5 + (elapsed-t)*self.goal
+        return min(360., angle), speed
+
+    def correct(self, now, timing):
+        if self.start is None or timing.finish_ms is not None:
+            return
+        index = max(timing.exits, default=0)
+        if not self.index < index <= 2:
+            return
+        self.index = index
+        prediction = timing.predict_finish_ms(1)
+        if not prediction:
+            return
+        left = prediction/1000. - (now-self.start) - self.lead
+        phase, rate = self.sample(now)
+        limit = self.cfg.CIRCLE_RATE_LIMIT
+        if left <= 0 or phase >= 360 or abs(prediction/1000./self.period-1) > limit:
+            return
+        ramp = min(self.cfg.CIRCLE_RAMP_S, left*.5)
+        goal = (360.-phase-rate*ramp*.5)/(left-ramp*.5)
+        self.goal = max(self.nominal*(1-limit), min(self.nominal*(1+limit), goal))
+        self.phase, self.rate, self.anchor, self.ramp = phase, rate, now, ramp
+        print('[circle] C%d phase=%.1f rate=%.2f predicted_ms=%d' %
+              (index, phase, self.goal, prediction))
+
+    def _orientation(self, rows, w, h):
+        # 取中心处两条投影轴的方向。角点循环换序时选择最接近上帧正轴的方向。
+        (a, b, c), (d, e, f), (g, k, i) = rows
+        u, v, z = a*w+b*h+2*c, d*w+e*h+2*f, g*w+k*h+2*i
+        ex, ey = a*z-g*u, d*z-g*v
+        fx, fy = b*z-k*u, e*z-k*v
+        det = ex*fy-ey*fx
+        if not math.isfinite(det) or det <= 1e-10:
+            return None
+        best = -1.
+        for j, (x, y) in enumerate(((ex, ey), (fx, fy), (-ex, -ey), (-fx, -fy))):
+            length = math.hypot(x, y)
+            score = (self.axis[0]*x+self.axis[1]*y)/length
+            if score > best:
+                best, direction, quarter = score, (x/length, y/length), j
+        width = h if quarter % 2 else w
+        if best < .65 or (self.width is not None and width != self.width):
+            return None
+        self.axis, self.width = direction, width
+        return quarter * math.pi / 2
+
+    def target(self, frame, now):
+        """只改控制偏差，保留检测器的中心和四角。无可信投影时禁止退回追中心。"""
+        angle, _ = self.sample(now)
+        frame.update(circle_deg=angle, circle_radius=self.radius, circle_ready=False)
+        valid = frame.get('valid') and frame.get('aim_valid') and not frame.get('hold')
+        frame['aim_valid'] = False
+        point = frame.get('paper_xy') if valid else None
+        if valid and point is None:
+            point = paper_offset(frame)
+        if point is None:
+            self.aligned = 0
+            return
+        w, h = frame['plane_size_mm']
+        rows = frame['rect_to_image'].tolist()
+        offset = self._orientation(rows, w, h)
+        if offset is None:
+            self.aligned = 0
+            return
+        theta = math.radians(angle) + offset
+        tx, ty = self.radius*math.cos(theta), self.radius*math.sin(theta)
+        x, y = tx+w/2, ty+h/2
+        (a, b, c), (d, e, f), (g, k, i) = rows
+        z = g*x+k*y+i
+        if abs(z) < 1e-9:
+            self.aligned = 0
+            return
+        u, v = (a*x+b*y+c)/z, (d*x+e*y+f)/z
+        if not math.isfinite(u) or not math.isfinite(v):
+            self.aligned = 0
+            return
+        px, py = point
+        radius = math.hypot(px, py)
+        error = math.hypot(tx-px, ty-py)
+        stamp = frame['captured_at']
+        if self.last_valid is not None and stamp-self.last_valid > self.cfg.RESULT_MAX_AGE_S:
+            self.aligned = 0
+        self.last_valid = stamp
+        self.aligned = self.aligned+1 if error <= self.cfg.CIRCLE_ALIGN_MM else 0
+        frame.update(aim_valid=True, circle_uv=(u, v), dx=u-frame['laser_u'], dy=v-frame['laser_v'],
+                     ref_mm=radius, circle_error=abs(radius-self.radius), point_error=error,
+                     circle_ready=self.aligned >= self.cfg.CIRCLE_ALIGN_FRAMES)
+        if self.start is not None and stamp >= self.start and radius > self.radius/2:
+            # 参考点方位展开，保留少画和多画；fixed 模式只能估算。
+            bearing = math.degrees(math.atan2(py, px)-offset)
+            delta = (bearing-(self.previous or 0.)+180.) % 360.-180.
+            self.measured = (self.measured or 0.) + delta
+            self.previous = bearing
+            frame['circle_est'] = self.measured
+'''
+
 # ===== vision.chassis  (vision/chassis.py) =====
 _MOD_SRC['vision.chassis'] = r'''
 """MaixCAM2 U2 ↔ MSPM0 UART1. Only the vision worker owns this port."""
@@ -1350,7 +1512,8 @@ class Chassis:
         self.last_valid = None
         self.timing = RunTiming(getattr(self.cfg, 'CHASSIS_TIMING_MS', None))
         try:
-            self._send('P', int(task[1]))
+            # MSPM0 仅接受 1..5，Q6 和 Q4 共用同一条单圈路线。
+            self._send('P', 4 if task == 'Q6' else int(task[1]))
         except Exception as exc:
             print('[car] prepare failed: %s' % exc)
             self.stop('UART ERR')
@@ -1426,7 +1589,7 @@ class Chassis:
                 return 'STOPPED'
             self.received = now
 
-        moving = self.task in ('Q4', 'Q5')
+        moving = self.task in ('Q4', 'Q5', 'Q6')
         valid = (moving and found and result and result.get('aim_valid')
                  and result.get('valid') and not result.get('hold')
                  and result['captured_at'] >= self.started)
@@ -1437,13 +1600,14 @@ class Chassis:
                 return 'LOST'
         if moving and self.phase in ('PREP', 'WAIT') and now - self.started >= self.cfg.CHASSIS_WAIT_S:
             return 'ALIGN TIMEOUT'
-        aligned = valid and result.get('ref_mm') is not None and result['ref_mm'] <= 20
+        aligned = valid and (result.get('circle_ready', False) if self.task == 'Q6' else
+                             result.get('ref_mm') is not None and result['ref_mm'] <= 20)
         if self.phase == 'WAIT' and (self.task == 'Q1' or aligned):
             self._send('G', self.cfg.CHASSIS_Q1_LAPS if self.task == 'Q1' else 0)
             if self.task == 'Q1':
                 self.laps = self.cfg.CHASSIS_Q1_LAPS or self.laps
             else:
-                self.laps = 1 if self.task == 'Q4' else 2
+                self.laps = 2 if self.task == 'Q5' else 1
             self.phase, self.sent = 'START', now
         elif now - self.sent >= .10:
             self._send('H')
@@ -1455,7 +1619,7 @@ class Chassis:
             return '%s RUN LAP %d/%d' % (self.task, self.completed, self.laps)
         if self.phase == 'MARK':
             return self.task + ' WAIT LINE'
-        if self.phase == 'WAIT' and self.task in ('Q4', 'Q5'):
+        if self.phase == 'WAIT' and self.task in ('Q4', 'Q5', 'Q6'):
             return self.task + ' ALIGN'
         return self.task + ' ' + self.phase
 '''
@@ -2057,6 +2221,10 @@ def _draw_build(canvas, result, top_offset=0):
                 cv2.FONT_HERSHEY_SIMPLEX, .38, (0, 220, 255), 1)
 
 
+_UNIT_CIRCLE = np.array([(math.cos(j*math.pi/32), math.sin(j*math.pi/32))
+                         for j in range(64)], np.float32)
+
+
 def draw_result(gray, result, show_width=480, top_offset=0, canvas=None):
     """把一帧结果画成 BGR 画布。坐标一律按 scale 换算，文字仍报原图坐标。
 
@@ -2109,6 +2277,13 @@ def draw_result(gray, result, show_width=480, top_offset=0, canvas=None):
         iq = np.rint(np.asarray(inner, np.float32) * scale).astype(np.int32)
         cv2.polylines(canvas, [iq], True, (255, 200, 0), 1, cv2.LINE_AA)
 
+    if result.get('circle_uv') is not None:
+        center = np.asarray(result['plane_size_mm'], np.float32)*.5
+        points = center + _UNIT_CIRCLE*result['circle_radius']
+        projected = cv2.perspectiveTransform(points[None], result['rect_to_image'])[0]
+        ring = np.rint(projected*scale).astype(np.int32)
+        cv2.polylines(canvas, [ring], True, (60, 230, 60), 1, cv2.LINE_AA)
+        cv2.circle(canvas, tuple(round(p*scale) for p in result['circle_uv']), 4, (0, 240, 255), -1)
     c = (int(round(result["u"] * scale)), int(round(result["v"] * scale)))
     cv2.drawMarker(canvas, c, (255, 0, 0), cv2.MARKER_CROSS, 14, 2)
     cv2.putText(canvas, "(%d,%d) area=%d aspect=%.2f %.1fms" %
@@ -2164,6 +2339,16 @@ def draw_laser_overlay(canvas, laser, result=None, scale=1.0, use_raw=False):
     else:
         line2 = "D-CENTER -- (no black rect)"
         line2_color = _TEXT_C3                       # 浅红：无靶心
+    if result and 'circle_deg' in result:
+        line2_color = _TEXT_C3
+        line2 = 'CIRCLE --'
+        if result.get('circle_uv') is not None:
+            line2 = 'PLAN %.0f' % result['circle_deg']
+            if 'circle_est' in result:
+                line2 += ' EST %.0f' % result['circle_est']
+            line2 += ' D2 %.1f PT %.1f mm' % (result['circle_error'], result['point_error'])
+            if result['circle_error'] <= 20:
+                line2_color = _TEXT_C2
     if result and result.get('ref_peak_mm') is not None:
         line1 += '  MAX %.1f' % result['ref_peak_mm']
         line1 += '  Y%+d' % result['yaw_sent']
@@ -2179,7 +2364,9 @@ def draw_laser_overlay(canvas, laser, result=None, scale=1.0, use_raw=False):
     p = (int(round(laser["u"] * scale)), int(round(laser["v"] * scale)))
     if result is not None and result.get("valid"):
         # 连线终点 = 靶心，同样按 use_raw 选 raw 或平滑中心，再 × scale。
-        if use_raw and result.get("raw_u") is not None and result.get("raw_v") is not None:
+        if result.get('circle_uv') is not None:
+            c = tuple(round(coord*scale) for coord in result['circle_uv'])
+        elif use_raw and result.get("raw_u") is not None and result.get("raw_v") is not None:
             c = (int(round(float(result["raw_u"]) * scale)), int(round(float(result["raw_v"]) * scale)))
         else:
             c = (int(round(float(result["u"]) * scale)), int(round(float(result["v"]) * scale)))
@@ -2239,7 +2426,7 @@ class TouchButtons:
 
     LABELS = (('self_test', 'TEST'), ('search', 'SEARCH'), ('stop', 'STOP'))
     TASKS = (('Q1', 'Q1'), ('Q2', 'Q2'), ('Q3', 'Q3'), ('Q4', 'Q4'), ('Q5', 'Q5'),
-             ('stop', 'STOP'))
+             ('Q6', 'Q6'), ('stop', 'STOP'))
 
     def __init__(self, width, height, touch=None, task_menu=False):
         if touch is None:
@@ -2257,9 +2444,10 @@ class TouchButtons:
     def _rects(self):
         if self.task_menu:
             gap, margin, height = 6, 6, 52
-            width = (self.width-2*margin-5*gap)//6
+            count = len(self.labels)
+            width = (self.width-2*margin-(count-1)*gap)//count
             return [(margin+i*(width+gap), self.height-height-margin, width, height)
-                    for i in range(6)]
+                    for i in range(count)]
         gap, margin, height = 8, 8, 38
         width = min(104, max(65, (self.width-2*margin-2*gap)//3))
         return [(margin+i*(width+gap), self.height-height-margin, width, height)
@@ -2919,13 +3107,14 @@ from .algo import (deviation, edge_lengths, order_quad, profile_samples,
                    project_points, quad_diagonal_center, rect_quad,
                    refine_sample_points, sample_points, valid_quad)
 from .chassis import Chassis
+from .circle import Circle, paper_offset
 from .heading import CameraIMU, HeadingReference
 from .output import (Preview, TouchButtons, aligned_frame, apply_commands, display_result,
                     draw_preview, perf_line, stop_motion)
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.11.0-2026-12-16"
+BUILD_ID = "3.0.0-2026-12-17"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -3672,19 +3861,8 @@ FAULT = "FAULT"      # 链路/机械故障，停机不再发指令
 
 def reference_distance_mm(result):
     """把参考点投回纸面，解二元一次方程，保留横放和竖放的物理尺寸对应关系。"""
-    matrix = result.get('rect_to_image')
-    dims = result.get('plane_size_mm')
-    if matrix is None or dims is None or 'laser_u' not in result or 'laser_v' not in result:
-        return None
-    u, v = result['laser_u'], result['laser_v']
-    (a, b, c), (d, e, f), (g, h, i) = matrix.tolist()
-    a, b, c = a-u*g, b-u*h, u*i-c
-    d, e, f = d-v*g, e-v*h, v*i-f
-    det = a*e - b*d
-    if abs(det) < 1e-9:
-        return None
-    radius = math.hypot((c*e-b*f)/det-dims[0]/2, (a*f-c*d)/det-dims[1]/2)
-    return radius if math.isfinite(radius) else None
+    point = paper_offset(result)
+    return math.hypot(*point) if point is not None else None
 
 
 class RingStats:
@@ -3694,13 +3872,14 @@ class RingStats:
         self.total = self.outside = self.missing = 0
         self.yaw_pulses = 0
 
-    def record(self, frame):
-        radius = frame.get('ref_mm') if frame.get('valid') and not frame.get('hold') else None
+    def record(self, frame, drawing=False):
+        field = 'circle_error' if drawing else 'ref_mm'
+        radius = frame.get(field) if frame.get('valid') and not frame.get('hold') else None
         if radius is None:
-            if self.total:
+            if drawing or self.total:
                 self.missing += 1
             return
-        if not self.total and radius > 20.:
+        if not drawing and not self.total and radius > 20.:
             return
         self.peak = max(self.peak or 0., radius)
         self.total += 1
@@ -4090,6 +4269,7 @@ class VisionControl:
         self._action_ready_at = 0.0
         self.task_menu = task_menu
         self.chassis = chassis
+        self.circle = None
         self.task = None
         self.task_started = None
         self.task_found_s = None
@@ -4259,7 +4439,7 @@ class VisionControl:
 
     def request_action(self, name, pressed_at=None):
         """May be called from the camera/touch thread; UART work stays in this worker."""
-        if name not in ('search', 'self_test', 'stop', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5'):
+        if name not in ('search', 'self_test', 'stop', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6'):
             raise ValueError('unknown gimbal action: ' + str(name))
         if name == 'Q1' and self.chassis is None:
             return
@@ -4277,10 +4457,23 @@ class VisionControl:
         if self.task and self.ring.total:
             print('[ring] %s peak=%.1fmm outside=%d/%d missing=%d' %
                   (self.task, self.ring.peak, self.ring.outside, self.ring.total, self.ring.missing))
+        if self.circle and self.circle.start is not None:
+            print('[circle] planned=%.1f estimated=%s' %
+                  (self.circle.sample(now)[0], self.circle.measured))
+        self.circle = None
         self.task = self.task_started = self.task_found_s = self.task_end = None
         if name.startswith('Q'):
             self.ring = RingStats()
             self.task, self.task_started = name, stamp
+            if name == 'Q6':
+                baseline = self.chassis.timing.predict_finish_ms(1) if self.chassis else None
+                try:
+                    lead = self.cfg.CIRCLE_FINISH_LEAD_S if self.chassis else 0.
+                    self.circle = Circle(self.cfg, baseline, lead)
+                except (TypeError, ValueError, OverflowError):
+                    self._start_action('stop', now)
+                    self.task_end = 'BAD CIRCLE CONFIG'
+                    return
             self._start_action('search', now)
             if not self._action:
                 self.task_end = 'DISABLED'
@@ -4405,7 +4598,9 @@ class VisionControl:
         dv = deviation(self.laser_state, result, use_raw=self.cfg.AIM_USE_RAW) if self.laser_state else None
         if dv is not None:
             result.update(laser_u=self.laser_state['u'], laser_v=self.laser_state['v'], dx=dv[0], dy=dv[1])
-            result['ref_mm'] = reference_distance_mm(result)
+            point = paper_offset(result)
+            result['paper_xy'] = point
+            result['ref_mm'] = math.hypot(*point) if point is not None else None
         result['aim_valid'] = dv is not None
         output = self.accept_result(result, captured_at)
         return dict(result=output, detector_result=result,
@@ -4423,8 +4618,9 @@ class VisionControl:
         if fresh:
             self.last_capture = captured_at
         self._control(output, now, new_measurement=fresh)
-        if self.task_found_s is not None and self.aim.state != FAULT:
-            self.ring.record(output)
+        if self.task_found_s is not None and not self.task_end and self.aim.state != FAULT:
+            if self.circle is None or self.circle.start is not None:
+                self.ring.record(output, drawing=self.circle is not None)
             yaw = self.commands.get('yaw')
             if yaw:
                 self.ring.yaw_pulses += yaw[1] if yaw[0] else -yaw[1]
@@ -4447,7 +4643,7 @@ class VisionControl:
             car = self.chassis
             if car.message:
                 return car.message
-            if car.task == 'Q1' or (car.task in ('Q4', 'Q5') and self.task_found_s is not None):
+            if car.task == 'Q1' or (car.task in ('Q4', 'Q5', 'Q6') and self.task_found_s is not None):
                 return car.status() + (' ' + self.aim.state if car.task != 'Q1' else '')
         if not self._calib_done:
             return 'CALIB'
@@ -4457,11 +4653,13 @@ class VisionControl:
             if self.task_found_s is None:
                 left = max(0., self._search_limit() - (self._clock.perf_counter()-self.task_started))
                 return '%s SEARCH %.1fs' % (self.task, left)
+            if self.circle:
+                return 'Q6 BENCH ' + ('DRAW' if self.circle.start is not None else 'ALIGN')
             return '%s FOUND %.2fs  %s' % (self.task, self.task_found_s, self.aim.state)
         if self.task_menu and self._manual_hold:
             if self.chassis is not None:
-                return 'SELECT  Q1 - Q5' if self.aim else 'SELECT  Q1'
-            return 'SELECT  Q2 - Q5' if self.aim else 'VISION ONLY'
+                return 'SELECT  Q1 - Q6' if self.aim else 'SELECT  Q1'
+            return 'SELECT  Q2 - Q6' if self.aim else 'VISION ONLY'
         return self._action.upper() if self._action else (self.aim.state if self.aim else 'vision')
 
     def _stop_motion(self, now, axis=None):
@@ -4491,18 +4689,41 @@ class VisionControl:
                 if requested == 'Q1':
                     requested = None
         self._gimbal_control(result, now, new_measurement, requested, pressed_at)
-        if car is None or not car.task:
+        if car is None:
+            if self.circle and not self.task_end and self.task_found_s is not None:
+                self._bench_circle(result if new_measurement else None, now)
+            return
+        if not car.task:
             return
         if car.task != 'Q1' and (not self.aim or self.aim.state == FAULT or self.task_end):
             car.stop(self.task_end or 'NO GIMBAL')
             return
         reason = car.poll(now, result if new_measurement else None, self.task_found_s is not None)
+        if self.circle and not reason and car.phase == 'RUN':
+            self.circle.begin(now)
+            self.circle.correct(now, car.timing)
         if reason:
+            if self.circle and reason.startswith('DONE'):
+                reason += ' PLAN %.0f' % self.circle.sample(now)[0]
             tracking = car.task != 'Q1'
             car.stop(reason)
             if tracking:
                 self._start_request('stop', now, now)
                 self.commands = {'yaw': None, 'pitch': None}
+
+    def _bench_circle(self, result, now):
+        circle = self.circle
+        if self.aim.state == FAULT:
+            return
+        if circle.start is None:
+            if now-self.task_started >= self.cfg.CHASSIS_WAIT_S:
+                self._end_search('ALIGN TIMEOUT', now)
+            elif result and result.get('circle_ready'):
+                circle.begin(now)
+        elif now-circle.last_valid >= self.cfg.CHASSIS_LOST_S:
+            self._end_search('LOST', now)
+        elif now-circle.start >= circle.period + self.cfg.CIRCLE_FINISH_LEAD_S:
+            self._end_search('BENCH END', now)
 
     def _gimbal_control(self, result, now, new_measurement, requested, pressed_at):
         link, aim = self.link, self.aim
@@ -4540,6 +4761,11 @@ class VisionControl:
             self._start_request(requested, pressed_at, now)
             if aim.state == 'FAULT':
                 return
+        if self.circle and not self.task_end and result is not None:
+            if new_measurement and result['captured_at'] >= self.task_started:
+                self.circle.target(result, now)
+            else:
+                self.circle.aligned = 0
         if self._action is not None:
             self.control_source = self._action
             self._advance_action(result if new_measurement else None, now)
@@ -4568,9 +4794,13 @@ class VisionControl:
             return
         if result.get('captured_at', now) <= self._resume_after:
             return
+        measurement = result
         result, self.control_source = self.heading.correct(
             result, now, aim.tuning['yaw'], max(aim._busy_until['yaw'], self._resume_after + .03))
         if not result or not result.get('aim_valid'):
+            if self.circle:
+                measurement['aim_valid'] = False
+                self.circle.aligned = 0
             if not self.stale_stopped:
                 if not self._stop_motion(now):
                     return
@@ -5198,9 +5428,9 @@ if __name__ == "__main__":
         print("MaixPy SDK unavailable. PC: python -B tools/check_app.py")
 '''
 
-_MOD_ORDER = ('config', 'vision.poll', 'vision.heading', 'vision.algo', 'vision.maixvision_stream', 'vision.chassis', 'vision.zdt', 'vision.output', 'vision.logic', 'vision', 'target_api')
+_MOD_ORDER = ('config', 'vision.poll', 'vision.heading', 'vision.algo', 'vision.maixvision_stream', 'vision.circle', 'vision.chassis', 'vision.zdt', 'vision.output', 'vision.logic', 'vision', 'target_api')
 
-_REL_OF = {'config': 'config.py', 'vision.poll': 'vision/poll.py', 'vision.heading': 'vision/heading.py', 'vision.algo': 'vision/algo.py', 'vision.maixvision_stream': 'vision/maixvision_stream.py', 'vision.chassis': 'vision/chassis.py', 'vision.zdt': 'vision/zdt.py', 'vision.output': 'vision/output.py', 'vision.logic': 'vision/logic.py', 'vision': 'vision/__init__.py', 'target_api': 'target_api.py'}
+_REL_OF = {'config': 'config.py', 'vision.poll': 'vision/poll.py', 'vision.heading': 'vision/heading.py', 'vision.algo': 'vision/algo.py', 'vision.maixvision_stream': 'vision/maixvision_stream.py', 'vision.circle': 'vision/circle.py', 'vision.chassis': 'vision/chassis.py', 'vision.zdt': 'vision/zdt.py', 'vision.output': 'vision/output.py', 'vision.logic': 'vision/logic.py', 'vision': 'vision/__init__.py', 'target_api': 'target_api.py'}
 
 _pkg = _types.ModuleType("vision")          # 造出虚拟包 vision
 _pkg.__path__ = []

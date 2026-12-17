@@ -25,6 +25,7 @@ CHECKS = (
     ['tools/test_zdt_bus.py'],
     ['tools/test_gimbal_actions.py'],
     ['tools/test_chassis.py'],
+    ['tools/test_circle.py'],
     ['tools/test_display.py'],
 )
 

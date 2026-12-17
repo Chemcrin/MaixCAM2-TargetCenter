@@ -34,13 +34,14 @@ from .algo import (deviation, edge_lengths, order_quad, profile_samples,
                    project_points, quad_diagonal_center, rect_quad,
                    refine_sample_points, sample_points, valid_quad)
 from .chassis import Chassis
+from .circle import Circle, paper_offset
 from .heading import CameraIMU, HeadingReference
 from .output import (Preview, TouchButtons, aligned_frame, apply_commands, display_result,
                     draw_preview, perf_line, stop_motion)
 from .poll import FramePoller, FrameRate, LatestFrameWorker, to_gray_frame
 from .zdt import StepperLink, estimate_move_seconds, speed_profile
 
-BUILD_ID = "2.11.0-2026-12-16"
+BUILD_ID = "3.0.0-2026-12-17"
 
 # 主循环单轮超过该毫秒数（不含 show）即判为"慢"，打一次归因提示。
 MAIN_LOOP_SLOW_MS = 66.0
@@ -787,19 +788,8 @@ FAULT = "FAULT"      # 链路/机械故障，停机不再发指令
 
 def reference_distance_mm(result):
     """把参考点投回纸面，解二元一次方程，保留横放和竖放的物理尺寸对应关系。"""
-    matrix = result.get('rect_to_image')
-    dims = result.get('plane_size_mm')
-    if matrix is None or dims is None or 'laser_u' not in result or 'laser_v' not in result:
-        return None
-    u, v = result['laser_u'], result['laser_v']
-    (a, b, c), (d, e, f), (g, h, i) = matrix.tolist()
-    a, b, c = a-u*g, b-u*h, u*i-c
-    d, e, f = d-v*g, e-v*h, v*i-f
-    det = a*e - b*d
-    if abs(det) < 1e-9:
-        return None
-    radius = math.hypot((c*e-b*f)/det-dims[0]/2, (a*f-c*d)/det-dims[1]/2)
-    return radius if math.isfinite(radius) else None
+    point = paper_offset(result)
+    return math.hypot(*point) if point is not None else None
 
 
 class RingStats:
@@ -809,13 +799,14 @@ class RingStats:
         self.total = self.outside = self.missing = 0
         self.yaw_pulses = 0
 
-    def record(self, frame):
-        radius = frame.get('ref_mm') if frame.get('valid') and not frame.get('hold') else None
+    def record(self, frame, drawing=False):
+        field = 'circle_error' if drawing else 'ref_mm'
+        radius = frame.get(field) if frame.get('valid') and not frame.get('hold') else None
         if radius is None:
-            if self.total:
+            if drawing or self.total:
                 self.missing += 1
             return
-        if not self.total and radius > 20.:
+        if not drawing and not self.total and radius > 20.:
             return
         self.peak = max(self.peak or 0., radius)
         self.total += 1
@@ -1205,6 +1196,7 @@ class VisionControl:
         self._action_ready_at = 0.0
         self.task_menu = task_menu
         self.chassis = chassis
+        self.circle = None
         self.task = None
         self.task_started = None
         self.task_found_s = None
@@ -1374,7 +1366,7 @@ class VisionControl:
 
     def request_action(self, name, pressed_at=None):
         """May be called from the camera/touch thread; UART work stays in this worker."""
-        if name not in ('search', 'self_test', 'stop', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5'):
+        if name not in ('search', 'self_test', 'stop', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6'):
             raise ValueError('unknown gimbal action: ' + str(name))
         if name == 'Q1' and self.chassis is None:
             return
@@ -1392,10 +1384,23 @@ class VisionControl:
         if self.task and self.ring.total:
             print('[ring] %s peak=%.1fmm outside=%d/%d missing=%d' %
                   (self.task, self.ring.peak, self.ring.outside, self.ring.total, self.ring.missing))
+        if self.circle and self.circle.start is not None:
+            print('[circle] planned=%.1f estimated=%s' %
+                  (self.circle.sample(now)[0], self.circle.measured))
+        self.circle = None
         self.task = self.task_started = self.task_found_s = self.task_end = None
         if name.startswith('Q'):
             self.ring = RingStats()
             self.task, self.task_started = name, stamp
+            if name == 'Q6':
+                baseline = self.chassis.timing.predict_finish_ms(1) if self.chassis else None
+                try:
+                    lead = self.cfg.CIRCLE_FINISH_LEAD_S if self.chassis else 0.
+                    self.circle = Circle(self.cfg, baseline, lead)
+                except (TypeError, ValueError, OverflowError):
+                    self._start_action('stop', now)
+                    self.task_end = 'BAD CIRCLE CONFIG'
+                    return
             self._start_action('search', now)
             if not self._action:
                 self.task_end = 'DISABLED'
@@ -1520,7 +1525,9 @@ class VisionControl:
         dv = deviation(self.laser_state, result, use_raw=self.cfg.AIM_USE_RAW) if self.laser_state else None
         if dv is not None:
             result.update(laser_u=self.laser_state['u'], laser_v=self.laser_state['v'], dx=dv[0], dy=dv[1])
-            result['ref_mm'] = reference_distance_mm(result)
+            point = paper_offset(result)
+            result['paper_xy'] = point
+            result['ref_mm'] = math.hypot(*point) if point is not None else None
         result['aim_valid'] = dv is not None
         output = self.accept_result(result, captured_at)
         return dict(result=output, detector_result=result,
@@ -1538,8 +1545,9 @@ class VisionControl:
         if fresh:
             self.last_capture = captured_at
         self._control(output, now, new_measurement=fresh)
-        if self.task_found_s is not None and self.aim.state != FAULT:
-            self.ring.record(output)
+        if self.task_found_s is not None and not self.task_end and self.aim.state != FAULT:
+            if self.circle is None or self.circle.start is not None:
+                self.ring.record(output, drawing=self.circle is not None)
             yaw = self.commands.get('yaw')
             if yaw:
                 self.ring.yaw_pulses += yaw[1] if yaw[0] else -yaw[1]
@@ -1562,7 +1570,7 @@ class VisionControl:
             car = self.chassis
             if car.message:
                 return car.message
-            if car.task == 'Q1' or (car.task in ('Q4', 'Q5') and self.task_found_s is not None):
+            if car.task == 'Q1' or (car.task in ('Q4', 'Q5', 'Q6') and self.task_found_s is not None):
                 return car.status() + (' ' + self.aim.state if car.task != 'Q1' else '')
         if not self._calib_done:
             return 'CALIB'
@@ -1572,11 +1580,13 @@ class VisionControl:
             if self.task_found_s is None:
                 left = max(0., self._search_limit() - (self._clock.perf_counter()-self.task_started))
                 return '%s SEARCH %.1fs' % (self.task, left)
+            if self.circle:
+                return 'Q6 BENCH ' + ('DRAW' if self.circle.start is not None else 'ALIGN')
             return '%s FOUND %.2fs  %s' % (self.task, self.task_found_s, self.aim.state)
         if self.task_menu and self._manual_hold:
             if self.chassis is not None:
-                return 'SELECT  Q1 - Q5' if self.aim else 'SELECT  Q1'
-            return 'SELECT  Q2 - Q5' if self.aim else 'VISION ONLY'
+                return 'SELECT  Q1 - Q6' if self.aim else 'SELECT  Q1'
+            return 'SELECT  Q2 - Q6' if self.aim else 'VISION ONLY'
         return self._action.upper() if self._action else (self.aim.state if self.aim else 'vision')
 
     def _stop_motion(self, now, axis=None):
@@ -1606,18 +1616,41 @@ class VisionControl:
                 if requested == 'Q1':
                     requested = None
         self._gimbal_control(result, now, new_measurement, requested, pressed_at)
-        if car is None or not car.task:
+        if car is None:
+            if self.circle and not self.task_end and self.task_found_s is not None:
+                self._bench_circle(result if new_measurement else None, now)
+            return
+        if not car.task:
             return
         if car.task != 'Q1' and (not self.aim or self.aim.state == FAULT or self.task_end):
             car.stop(self.task_end or 'NO GIMBAL')
             return
         reason = car.poll(now, result if new_measurement else None, self.task_found_s is not None)
+        if self.circle and not reason and car.phase == 'RUN':
+            self.circle.begin(now)
+            self.circle.correct(now, car.timing)
         if reason:
+            if self.circle and reason.startswith('DONE'):
+                reason += ' PLAN %.0f' % self.circle.sample(now)[0]
             tracking = car.task != 'Q1'
             car.stop(reason)
             if tracking:
                 self._start_request('stop', now, now)
                 self.commands = {'yaw': None, 'pitch': None}
+
+    def _bench_circle(self, result, now):
+        circle = self.circle
+        if self.aim.state == FAULT:
+            return
+        if circle.start is None:
+            if now-self.task_started >= self.cfg.CHASSIS_WAIT_S:
+                self._end_search('ALIGN TIMEOUT', now)
+            elif result and result.get('circle_ready'):
+                circle.begin(now)
+        elif now-circle.last_valid >= self.cfg.CHASSIS_LOST_S:
+            self._end_search('LOST', now)
+        elif now-circle.start >= circle.period + self.cfg.CIRCLE_FINISH_LEAD_S:
+            self._end_search('BENCH END', now)
 
     def _gimbal_control(self, result, now, new_measurement, requested, pressed_at):
         link, aim = self.link, self.aim
@@ -1655,6 +1688,11 @@ class VisionControl:
             self._start_request(requested, pressed_at, now)
             if aim.state == 'FAULT':
                 return
+        if self.circle and not self.task_end and result is not None:
+            if new_measurement and result['captured_at'] >= self.task_started:
+                self.circle.target(result, now)
+            else:
+                self.circle.aligned = 0
         if self._action is not None:
             self.control_source = self._action
             self._advance_action(result if new_measurement else None, now)
@@ -1683,9 +1721,13 @@ class VisionControl:
             return
         if result.get('captured_at', now) <= self._resume_after:
             return
+        measurement = result
         result, self.control_source = self.heading.correct(
             result, now, aim.tuning['yaw'], max(aim._busy_until['yaw'], self._resume_after + .03))
         if not result or not result.get('aim_valid'):
+            if self.circle:
+                measurement['aim_valid'] = False
+                self.circle.aligned = 0
             if not self.stale_stopped:
                 if not self._stop_motion(now):
                     return

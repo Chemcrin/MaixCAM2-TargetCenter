@@ -200,7 +200,7 @@ class TaskTest(unittest.TestCase):
                 return self.value
         touch = Touch()
         buttons = TouchButtons(640, 480, touch, task_menu=True)
-        for label, rect in zip(('Q1','Q2','Q3','Q4','Q5','stop'), buttons._rects()):
+        for label, rect in zip(('Q1','Q2','Q3','Q4','Q5','Q6','stop'), buttons._rects()):
             x, y, w, h = rect
             touch.value = (x+w//2, y+h//2, True)
             self.assertEqual(buttons.poll(1.), label)

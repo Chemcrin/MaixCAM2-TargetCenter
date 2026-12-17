@@ -115,7 +115,8 @@ class Chassis:
         self.last_valid = None
         self.timing = RunTiming(getattr(self.cfg, 'CHASSIS_TIMING_MS', None))
         try:
-            self._send('P', int(task[1]))
+            # MSPM0 仅接受 1..5，Q6 和 Q4 共用同一条单圈路线。
+            self._send('P', 4 if task == 'Q6' else int(task[1]))
         except Exception as exc:
             print('[car] prepare failed: %s' % exc)
             self.stop('UART ERR')
@@ -191,7 +192,7 @@ class Chassis:
                 return 'STOPPED'
             self.received = now
 
-        moving = self.task in ('Q4', 'Q5')
+        moving = self.task in ('Q4', 'Q5', 'Q6')
         valid = (moving and found and result and result.get('aim_valid')
                  and result.get('valid') and not result.get('hold')
                  and result['captured_at'] >= self.started)
@@ -202,13 +203,14 @@ class Chassis:
                 return 'LOST'
         if moving and self.phase in ('PREP', 'WAIT') and now - self.started >= self.cfg.CHASSIS_WAIT_S:
             return 'ALIGN TIMEOUT'
-        aligned = valid and result.get('ref_mm') is not None and result['ref_mm'] <= 20
+        aligned = valid and (result.get('circle_ready', False) if self.task == 'Q6' else
+                             result.get('ref_mm') is not None and result['ref_mm'] <= 20)
         if self.phase == 'WAIT' and (self.task == 'Q1' or aligned):
             self._send('G', self.cfg.CHASSIS_Q1_LAPS if self.task == 'Q1' else 0)
             if self.task == 'Q1':
                 self.laps = self.cfg.CHASSIS_Q1_LAPS or self.laps
             else:
-                self.laps = 1 if self.task == 'Q4' else 2
+                self.laps = 2 if self.task == 'Q5' else 1
             self.phase, self.sent = 'START', now
         elif now - self.sent >= .10:
             self._send('H')
@@ -220,6 +222,6 @@ class Chassis:
             return '%s RUN LAP %d/%d' % (self.task, self.completed, self.laps)
         if self.phase == 'MARK':
             return self.task + ' WAIT LINE'
-        if self.phase == 'WAIT' and self.task in ('Q4', 'Q5'):
+        if self.phase == 'WAIT' and self.task in ('Q4', 'Q5', 'Q6'):
             return self.task + ' ALIGN'
         return self.task + ' ' + self.phase

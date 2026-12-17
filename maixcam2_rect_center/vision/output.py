@@ -94,6 +94,10 @@ def _draw_build(canvas, result, top_offset=0):
                 cv2.FONT_HERSHEY_SIMPLEX, .38, (0, 220, 255), 1)
 
 
+_UNIT_CIRCLE = np.array([(math.cos(j*math.pi/32), math.sin(j*math.pi/32))
+                         for j in range(64)], np.float32)
+
+
 def draw_result(gray, result, show_width=480, top_offset=0, canvas=None):
     """把一帧结果画成 BGR 画布。坐标一律按 scale 换算，文字仍报原图坐标。
 
@@ -146,6 +150,13 @@ def draw_result(gray, result, show_width=480, top_offset=0, canvas=None):
         iq = np.rint(np.asarray(inner, np.float32) * scale).astype(np.int32)
         cv2.polylines(canvas, [iq], True, (255, 200, 0), 1, cv2.LINE_AA)
 
+    if result.get('circle_uv') is not None:
+        center = np.asarray(result['plane_size_mm'], np.float32)*.5
+        points = center + _UNIT_CIRCLE*result['circle_radius']
+        projected = cv2.perspectiveTransform(points[None], result['rect_to_image'])[0]
+        ring = np.rint(projected*scale).astype(np.int32)
+        cv2.polylines(canvas, [ring], True, (60, 230, 60), 1, cv2.LINE_AA)
+        cv2.circle(canvas, tuple(round(p*scale) for p in result['circle_uv']), 4, (0, 240, 255), -1)
     c = (int(round(result["u"] * scale)), int(round(result["v"] * scale)))
     cv2.drawMarker(canvas, c, (255, 0, 0), cv2.MARKER_CROSS, 14, 2)
     cv2.putText(canvas, "(%d,%d) area=%d aspect=%.2f %.1fms" %
@@ -201,6 +212,16 @@ def draw_laser_overlay(canvas, laser, result=None, scale=1.0, use_raw=False):
     else:
         line2 = "D-CENTER -- (no black rect)"
         line2_color = _TEXT_C3                       # 浅红：无靶心
+    if result and 'circle_deg' in result:
+        line2_color = _TEXT_C3
+        line2 = 'CIRCLE --'
+        if result.get('circle_uv') is not None:
+            line2 = 'PLAN %.0f' % result['circle_deg']
+            if 'circle_est' in result:
+                line2 += ' EST %.0f' % result['circle_est']
+            line2 += ' D2 %.1f PT %.1f mm' % (result['circle_error'], result['point_error'])
+            if result['circle_error'] <= 20:
+                line2_color = _TEXT_C2
     if result and result.get('ref_peak_mm') is not None:
         line1 += '  MAX %.1f' % result['ref_peak_mm']
         line1 += '  Y%+d' % result['yaw_sent']
@@ -216,7 +237,9 @@ def draw_laser_overlay(canvas, laser, result=None, scale=1.0, use_raw=False):
     p = (int(round(laser["u"] * scale)), int(round(laser["v"] * scale)))
     if result is not None and result.get("valid"):
         # 连线终点 = 靶心，同样按 use_raw 选 raw 或平滑中心，再 × scale。
-        if use_raw and result.get("raw_u") is not None and result.get("raw_v") is not None:
+        if result.get('circle_uv') is not None:
+            c = tuple(round(coord*scale) for coord in result['circle_uv'])
+        elif use_raw and result.get("raw_u") is not None and result.get("raw_v") is not None:
             c = (int(round(float(result["raw_u"]) * scale)), int(round(float(result["raw_v"]) * scale)))
         else:
             c = (int(round(float(result["u"]) * scale)), int(round(float(result["v"]) * scale)))
@@ -276,7 +299,7 @@ class TouchButtons:
 
     LABELS = (('self_test', 'TEST'), ('search', 'SEARCH'), ('stop', 'STOP'))
     TASKS = (('Q1', 'Q1'), ('Q2', 'Q2'), ('Q3', 'Q3'), ('Q4', 'Q4'), ('Q5', 'Q5'),
-             ('stop', 'STOP'))
+             ('Q6', 'Q6'), ('stop', 'STOP'))
 
     def __init__(self, width, height, touch=None, task_menu=False):
         if touch is None:
@@ -294,9 +317,10 @@ class TouchButtons:
     def _rects(self):
         if self.task_menu:
             gap, margin, height = 6, 6, 52
-            width = (self.width-2*margin-5*gap)//6
+            count = len(self.labels)
+            width = (self.width-2*margin-(count-1)*gap)//count
             return [(margin+i*(width+gap), self.height-height-margin, width, height)
-                    for i in range(6)]
+                    for i in range(count)]
         gap, margin, height = 8, 8, 38
         width = min(104, max(65, (self.width-2*margin-2*gap)//3))
         return [(margin+i*(width+gap), self.height-height-margin, width, height)
